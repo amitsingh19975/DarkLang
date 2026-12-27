@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.core.view.View — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_core_view.html">core.view</a><span class="crumb-sep">/</span><span class="crumb-current">View</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_core_view.html">← std.core.view</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="trait">trait</span><code>View</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Trait Members</span><span class="nav-group-count">1</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#member-asView"><span class="nav-link-name">asView</span><span class="nav-link-count">required</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Implementors</span><span class="nav-group-count">24</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_any.struct.Any.html"><span class="nav-link-name">Any</span></a></li>
+    <li><a class="nav-link" href="std_any.struct.OwnedDyn.html"><span class="nav-link-name">OwnedDyn</span></a></li>
+    <li><a class="nav-link" href="std_collections_vec.struct.Vec.html"><span class="nav-link-name">Vec</span></a></li>
+    <li><a class="nav-link" href="std_core_array.struct.FixedArray.html"><span class="nav-link-name">FixedArray</span></a></li>
+    <li><a class="nav-link" href="std_core_range.struct.Range.html"><span class="nav-link-name">Range</span></a></li>
+    <li><a class="nav-link" href="std_core_range.struct.RangeInclusive.html"><span class="nav-link-name">RangeInclusive</span></a></li>
+    <li><a class="nav-link" href="std_core_range.struct.RangeFull.html"><span class="nav-link-name">RangeFull</span></a></li>
+    <li><a class="nav-link" href="std_core_range.struct.RangeFrom.html"><span class="nav-link-name">RangeFrom</span></a></li>
+    <li><a class="nav-link" href="std_core_range.struct.RangeTo.html"><span class="nav-link-name">RangeTo</span></a></li>
+    <li><a class="nav-link" href="std_core_range.struct.RangeToInclusive.html"><span class="nav-link-name">RangeToInclusive</span></a></li>
+    <li><a class="nav-link" href="std_core_range.struct.Step.html"><span class="nav-link-name">Step</span></a></li>
+    <li><a class="nav-link" href="std_core_range.struct.Step.html"><span class="nav-link-name">Step</span></a></li>
+    <li><a class="nav-link" href="std_core_range.struct.Step.html"><span class="nav-link-name">Step</span></a></li>
+    <li><a class="nav-link" href="std_core_range.struct.Step.html"><span class="nav-link-name">Step</span></a></li>
+    <li><a class="nav-link" href="std_core_range.struct.Step.html"><span class="nav-link-name">Step</span></a></li>
+    <li><a class="nav-link" href="std_core_range.struct.Step.html"><span class="nav-link-name">Step</span></a></li>
+    <li><a class="nav-link" href="std_core_slice.struct.Slice.html"><span class="nav-link-name">Slice</span></a></li>
+    <li><a class="nav-link" href="std_io.struct.File.html"><span class="nav-link-name">File</span></a></li>
+    <li><a class="nav-link" href="std_os_fd.struct.OwnedFd.html"><span class="nav-link-name">OwnedFd</span></a></li>
+    <li><a class="nav-link" href="std_path.struct.GenericPathBuf.html"><span class="nav-link-name">GenericPathBuf</span></a></li>
+    <li><a class="nav-link" href="std_core_str.struct.str.html"><span class="nav-link-name">str</span></a></li>
+    <li><a class="nav-link" href="std_string.struct.String.html"><span class="nav-link-name">String</span></a></li>
+    <li><a class="nav-link" href="std_string.struct.String.html"><span class="nav-link-name">String</span></a></li>
+    <li><a class="nav-link" href="std_tensor.struct.Tensor.html"><span class="nav-link-name">Tensor</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Trait <a href="std_core_view.html">std.core.view</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="trait">trait</span><code>View</code></h1><a class="src-link" href="src/std_core_view.html#L19-L23" title="Jump to source (L19)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">View</span> :: <span class="tok-kw">trait</span>(<span class="tok-type">$Target</span>: <span class="tok-kw">type</span>, <span class="tok-type">$mode</span>: <a class="tok-type tok-link" href="std_core_trait.enum.Access.html">Access</a> = .<span class="tok-kw">in</span>) {
+    <span class="tok-fn">asView</span> :: <span class="tok-kw">fn</span>(mode <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_compiler.struct.Target.html">Target</a>
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>Implicit borrowed view coercion (<code>mode Self</code> -&gt; <code>Target</code>).</p>
+<p>Implement <code>View(Target)</code> to let a container or wrapper automatically coerce into a borrowed view type such as <code>[]T</code> (<code>Slice(T)</code>) or <code>str</code>:</p>
+<ul>
+  <li>Read-only (<code>String -&gt; str</code>): <code>asView :: fn(in self) -&gt; str</code></li>
+  <li>Read + Mut (<code>Vec(T) -&gt; []T</code>, <code>FixedArray(T, N) -&gt; []T</code>): <code>asView :: fn($m self) -&gt; []T where m != .move</code></li>
+</ul>
+</div>
+<section id="trait-members">
+  <h3 class="sub-heading">Trait Members</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Signature</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr id="member-asView"><td class="col-name"><code>asView</code><span class="trait-tag">required</span></td><td class="col-type"><code><span class="tok-fn">asView</span> :: <span class="tok-kw">fn</span>(mode <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_compiler.struct.Target.html">Target</a></code></td><td class="col-desc">Borrows a view of <code>self</code> as <code>Target</code> with access <code>mode</code>.</td></tr>
+  </tbody></table></div>
+</section>
+<div class="section-divider" id="implementors">Implementors</div>
+<div class="item-dir">
+  <div class="item-dir-row">
+    <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="struct">struct</span><a class="item-dir-name" href="std_any.struct.Any.html">std.any.Any</a></span><span class="item-dir-meta">extend Any: View(AnyView)</span></div>
+  </div>
+  <div class="item-dir-row">
+    <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="struct">struct</span><a class="item-dir-name" href="std_any.struct.OwnedDyn.html">std.any.OwnedDyn</a></span><span class="item-dir-meta">extend OwnedDyn($Tr): View(Dyn(Tr))</span></div>
+  </div>
+  <div class="item-dir-row">
+    <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="struct">struct</span><a class="item-dir-name" href="std_collections_vec.struct.Vec.html">std.collections.vec.Vec</a></span><span class="item-dir-meta">extend Vec($T): View(Slice(T))</span></div>
+  </div>
+  <div class="item-dir-row">
+    <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="struct">struct</span><a class="item-dir-name" href="std_core_array.struct.FixedArray.html">std.core.array.FixedArray</a></span><span class="item-dir-meta">extend FixedArray($T, $N): View(Slice(T))</span></div>
+  </div>
+  <div class="item-dir-row">
+    <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="struct">struct</span><a class="item-dir-name" href="std_core_range.struct.Range.html">std.core.range.Range</a></span><span class="item-dir-meta">extend Range(usize): View(AxisSlice)</span></div>
+  </div>
+  <div class="item-dir-row">
+    <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="struct">struct</span><a class="item-dir-name" href="std_core_range.struct.RangeInclusive.html">std.core.range.RangeInclusive</a></span><span class="item-dir-meta">extend RangeInclusive(usize): View(AxisSlice)</span></div>
+  </div>
+  <div class="item-dir-row">
+    <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="struct">struct</span><a class="item-dir-name" href="std_core_range.struct.RangeFull.html">std.core.range.RangeFull</a></span><span class="item-dir-meta">extend RangeFull: View(AxisSlice)</span></div>
+  </div>
+  <div class="item-dir-row">
+    <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="struct">struct</span><a class="item-dir-name" href="std_core_range.struct.RangeFrom.html">std.core.range.RangeFrom</a></span><span class="item-dir-meta">extend RangeFrom(usize): View(AxisSlice)</span></div>
+  </div>
+  <div class="item-dir-row">
+    <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="struct">struct</span><a class="item-dir-name" href="std_core_range.struct.RangeTo.html">std.core.range.RangeTo</a></span><span class="item-dir-meta">extend RangeTo(usize): View(AxisSlice)</span></div>
+  </div>
+  <div class="item-dir-row">
+    <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="struct">struct</span><a class="item-dir-name" href="std_core_range.struct.RangeToInclusive.html">std.core.range.RangeToInclusive</a></span><span class="item-dir-meta">extend RangeToInclusive(usize): View(AxisSlice)</span></div>
+  </div>
+  <div class="item-dir-row">
+    <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="struct">struct</span><a class="item-dir-name" href="std_core_range.struct.Step.html">std.core.range.Step</a></span><span class="item-dir-meta">extend Step(Range(usize), $S): View(AxisSlice) where Integer(S)</span></div>
+  </div>
+  <div class="item-dir-row">
+    <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="struct">struct</span><a class="item-dir-name" href="std_core_range.struct.Step.html">std.core.range.Step</a></span><span class="item-dir-meta">extend Step(RangeInclusive(usize), $S): View(AxisSlice) where Integer(S)</span></div>
+  </div>
+  <div class="item-dir-row">
+    <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="struct">struct</span><a class="item-dir-name" href="std_core_range.struct.Step.html">std.core.range.Step</a></span><span class="item-dir-meta">extend Step(RangeFull, usize): View(AxisSlice)</span></div>
+  </div>
+  <div class="item-dir-row">
+    <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="struct">struct</span><a class="item-dir-name" href="std_core_range.struct.Step.html">std.core.range.Step</a></span><span class="item-dir-meta">extend Step(RangeFrom(usize), usize): View(AxisSlice)</span></div>
+  </div>
+  <div class="item-dir-row">
+    <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="struct">struct</span><a class="item-dir-name" href="std_core_range.struct.Step.html">std.core.range.Step</a></span><span class="item-dir-meta">extend Step(RangeTo(usize), usize): View(AxisSlice)</span></div>
+  </div>
+  <div class="item-dir-row">
+    <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="struct">struct</span><a class="item-dir-name" href="std_core_range.struct.Step.html">std.core.range.Step</a></span><span class="item-dir-meta">extend Step(RangeToInclusive(usize), usize): View(AxisSlice)</span></div>
+  </div>
+  <div class="item-dir-row">
+    <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="struct">struct</span><a class="item-dir-name" href="std_core_slice.struct.Slice.html">std.core.slice.Slice</a></span><span class="item-dir-meta">extend Slice($T): View(TensorView(T, [DYN]))</span></div>
+  </div>
+  <div class="item-dir-row">
+    <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="struct">struct</span><a class="item-dir-name" href="std_io.struct.File.html">std.io.File</a></span><span class="item-dir-meta">extend File: View(BorrowedFd)</span></div>
+  </div>
+  <div class="item-dir-row">
+    <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="struct">struct</span><a class="item-dir-name" href="std_os_fd.struct.OwnedFd.html">std.os.fd.OwnedFd</a></span><span class="item-dir-meta">extend OwnedFd: View(BorrowedFd)</span></div>
+  </div>
+  <div class="item-dir-row">
+    <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="struct">struct</span><a class="item-dir-name" href="std_path.struct.GenericPathBuf.html">std.path.GenericPathBuf</a></span><span class="item-dir-meta">extend GenericPathBuf($F): View(GenericPath(F))</span></div>
+  </div>
+  <div class="item-dir-row">
+    <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="struct">struct</span><a class="item-dir-name" href="std_core_str.struct.str.html">std.core.str.str</a></span><span class="item-dir-meta">extend str: View(Path)</span></div>
+  </div>
+  <div class="item-dir-row">
+    <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="struct">struct</span><a class="item-dir-name" href="std_string.struct.String.html">std.string.String</a></span><span class="item-dir-meta">extend String: View(Path)</span></div>
+  </div>
+  <div class="item-dir-row">
+    <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="struct">struct</span><a class="item-dir-name" href="std_string.struct.String.html">std.string.String</a></span><span class="item-dir-meta">extend String: View(str)</span></div>
+  </div>
+  <div class="item-dir-row">
+    <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="struct">struct</span><a class="item-dir-name" href="std_tensor.struct.Tensor.html">std.tensor.Tensor</a></span><span class="item-dir-meta">extend Tensor($T, $Dims): View(TensorView(T, Dims))</span></div>
+  </div>
+</div>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

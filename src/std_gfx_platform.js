@@ -1,0 +1,32 @@
+window.DARK_SRC_FILE = {
+  "module": "std.gfx.platform",
+  "file": "std/gfx/platform.dk",
+  "docHref": "std_gfx_platform.html",
+  "lines": [
+    "<span class=\"tok-cmt\">//! Platform-specific native text and GPU backends for `std.gfx`.</span>",
+    "<span class=\"tok-cmt\">//!</span>",
+    "<span class=\"tok-cmt\">//! Re-exports the active target's native backends and provides [`DefaultTextBackend`] /</span>",
+    "<span class=\"tok-cmt\">//! [`defaultTextBackend`], automatically selecting the OS native font engine when available</span>",
+    "<span class=\"tok-cmt\">//! (`CoreTextBackend` on macOS/iOS, falling back to `BitmapTextBackend` elsewhere).</span>",
+    "",
+    "<span class=\"tok-kw\">use</span> std.core.compiler.{ target }",
+    "<span class=\"tok-kw\">use</span> std.gfx.text.{ <span class=\"tok-type\">BitmapTextBackend</span> }",
+    "",
+    "<span class=\"tok-kw\">using</span> <span class=\"tok-attr\">#if</span> target().isApple() {",
+    "    <span class=\"tok-kw\">use</span>.export std.gfx.platform.apple.coretext.{ <span class=\"tok-type\">CoreTextBackend</span> }",
+    "    <span class=\"tok-kw\">use</span>.export std.gfx.platform.apple.metal.{ <span class=\"tok-type\">MetalBackend</span> }",
+    "",
+    "    <span class=\"tok-cmt\">/// Active platform's default `TextBackend` (`CoreTextBackend` with native macOS system UI font).</span>",
+    "    <span class=\"tok-type\">DefaultTextBackend</span> :: <span class=\"tok-type\">CoreTextBackend</span>",
+    "",
+    "    <span class=\"tok-cmt\">/// Creates the active platform's default `TextBackend`.</span>",
+    "    <span class=\"tok-fn\">defaultTextBackend</span> :: <span class=\"tok-kw\">fn</span>() -&gt; <span class=\"tok-type\">DefaultTextBackend</span> = <span class=\"tok-type\">CoreTextBackend</span>.new()",
+    "} <span class=\"tok-kw\">else</span> {",
+    "    <span class=\"tok-cmt\">/// Active platform's default `TextBackend` (`BitmapTextBackend` fallback).</span>",
+    "    <span class=\"tok-type\">DefaultTextBackend</span> :: <span class=\"tok-type\">BitmapTextBackend</span>",
+    "",
+    "    <span class=\"tok-cmt\">/// Creates the active platform's default `TextBackend`.</span>",
+    "    <span class=\"tok-fn\">defaultTextBackend</span> :: <span class=\"tok-kw\">fn</span>() -&gt; <span class=\"tok-type\">DefaultTextBackend</span> = <span class=\"tok-type\">BitmapTextBackend</span>.new()",
+    "}"
+  ]
+};

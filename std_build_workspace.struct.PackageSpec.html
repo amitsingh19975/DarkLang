@@ -1,0 +1,439 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.build.workspace.PackageSpec — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_build_workspace.html">build.workspace</a><span class="crumb-sep">/</span><span class="crumb-current">PackageSpec</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_build_workspace.html">← std.build.workspace</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>PackageSpec</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Fields</span><span class="nav-group-count">18</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#field-name"><span class="nav-link-name">name</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-path"><span class="nav-link-name">path</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-entry"><span class="nav-link-name">entry</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-constants"><span class="nav-link-name">constants</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-links"><span class="nav-link-name">links</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-preludes"><span class="nav-link-name">preludes</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-removedPreludes"><span class="nav-link-name">removedPreludes</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-preludesCleared"><span class="nav-link-name">preludesCleared</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-customPreludes"><span class="nav-link-name">customPreludes</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-extraFiles"><span class="nav-link-name">extraFiles</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-syntaxFiles"><span class="nav-link-name">syntaxFiles</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-extraModules"><span class="nav-link-name">extraModules</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-deps"><span class="nav-link-name">deps</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-stdOptions"><span class="nav-link-name">stdOptions</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-registry"><span class="nav-link-name">registry</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-cLibs"><span class="nav-link-name">cLibs</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-swiftLibs"><span class="nav-link-name">swiftLibs</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-pkgConfigs"><span class="nav-link-name">pkgConfigs</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Methods</span><span class="nav-group-count">24</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#fn-new-1112"><span class="nav-link-name">new</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-addPrelude-1113"><span class="nav-link-name">addPrelude</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-removePrelude-1114"><span class="nav-link-name">removePrelude</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-clearPreludes-1115"><span class="nav-link-name">clearPreludes</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-addFile-1116"><span class="nav-link-name">addFile</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-addSyntax-1117"><span class="nav-link-name">addSyntax</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-addModule-1118"><span class="nav-link-name">addModule</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-setRegistry-1119"><span class="nav-link-name">setRegistry</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-dependency-1120"><span class="nav-link-name">dependency</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-dependencyWith-1121"><span class="nav-link-name">dependencyWith</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-configureStd-1122"><span class="nav-link-name">configureStd</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-configureStdWith-1123"><span class="nav-link-name">configureStdWith</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-define-1124"><span class="nav-link-name">define</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-defineVal-1125"><span class="nav-link-name">defineVal</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-defineInt-1126"><span class="nav-link-name">defineInt</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-defineBool-1127"><span class="nav-link-name">defineBool</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-link-1128"><span class="nav-link-name">link</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-linkSpec-1129"><span class="nav-link-name">linkSpec</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-linkFramework-1130"><span class="nav-link-name">linkFramework</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-addLibraryPath-1131"><span class="nav-link-name">addLibraryPath</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-cLibrary-1132"><span class="nav-link-name">cLibrary</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-swiftLibrary-1133"><span class="nav-link-name">swiftLibrary</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-linkPkgConfig-1134"><span class="nav-link-name">linkPkgConfig</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-applyToJob-1135"><span class="nav-link-name">applyToJob</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.build.workspace</span><span class="nav-group-count">29</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_build_workspace.enum.DefineValue.html"><span class="nav-link-name">DefineValue</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.struct.Constant.html"><span class="nav-link-name">Constant</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.struct.TargetQuery.html"><span class="nav-link-name">TargetQuery</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.struct.CompileOptions.html"><span class="nav-link-name">CompileOptions</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.struct.ArtifactSpec.html"><span class="nav-link-name">ArtifactSpec</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.struct.Artifact.html"><span class="nav-link-name">Artifact</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.struct.ArtifactId.html"><span class="nav-link-name">ArtifactId</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.struct.RawFlag.html"><span class="nav-link-name">RawFlag</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.trait.Plugin.html"><span class="nav-link-name">Plugin</span><span class="nav-link-count">trait</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.struct.CommandContext.html"><span class="nav-link-name">CommandContext</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.struct.CommandEntry.html"><span class="nav-link-name">CommandEntry</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.struct.EventHook.html"><span class="nav-link-name">EventHook</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.struct.BuildFlags.html"><span class="nav-link-name">BuildFlags</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.struct.SourceMount.html"><span class="nav-link-name">SourceMount</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.html#fn-opt-1100"><span class="nav-link-name">opt</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.html#fn-opt-1101"><span class="nav-link-name">opt</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.html#fn-opt-1102"><span class="nav-link-name">opt</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link is-current" href="std_build_workspace.struct.PackageSpec.html"><span class="nav-link-name">PackageSpec</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.struct.Workspace.html"><span class="nav-link-name">Workspace</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.html#fn-compileArtifact-1199"><span class="nav-link-name">compileArtifact</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.html#fn-compileArtifactWithPkg-1208"><span class="nav-link-name">compileArtifactWithPkg</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.html#fn-runTestSuite-1209"><span class="nav-link-name">runTestSuite</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.html#fn-startCompile-1210"><span class="nav-link-name">startCompile</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.html#fn-runBinary-1211"><span class="nav-link-name">runBinary</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.html#fn-defaultPackages-1212"><span class="nav-link-name">defaultPackages</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.html#fn-findArtifact-1213"><span class="nav-link-name">findArtifact</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.html#fn-resolveOutPath-1214"><span class="nav-link-name">resolveOutPath</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.html#fn-unknownArtifactMessage-1215"><span class="nav-link-name">unknownArtifactMessage</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.html#fn-fileStem-1216"><span class="nav-link-name">fileStem</span><span class="nav-link-count">fn</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_build_workspace.html">std.build.workspace</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>PackageSpec</code></h1><a class="src-link" href="src/std_build_workspace.html#L618-L653" title="Jump to source (L618)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">PackageSpec</span> :: <span class="tok-kw">struct</span> {
+    name: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>,
+    path: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>,
+    entry: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>,
+    constants: <a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<a class="tok-type tok-link" href="std_build_workspace.struct.Constant.html">Constant</a>),
+    links: <a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<a class="tok-type tok-link" href="std_core_compiler.struct.LinkSpec.html">LinkSpec</a>),
+    preludes: <a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>),
+    removedPreludes: <a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>),
+    preludesCleared: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>,
+    customPreludes: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>,
+    extraFiles: <a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<a class="tok-type tok-link" href="std_build_workspace.struct.SourceMount.html">SourceMount</a>),
+    syntaxFiles: <a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<span class="tok-type">SyntaxMount</span>),
+    extraModules: <a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<a class="tok-type tok-link" href="std_build_workspace.struct.SourceMount.html">SourceMount</a>),
+    deps: <a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<span class="tok-type">OwnedDep</span>),
+    stdOptions: <a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<a class="tok-type tok-link" href="std_core_compiler.struct.PackageOption.html">PackageOption</a>),
+    registry: <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>),
+    cLibs: <a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<span class="tok-type">OwnedCLib</span>),
+    swiftLibs: <a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<span class="tok-type">OwnedSwiftLib</span>),
+    pkgConfigs: <a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>),
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>Package-level configuration (sources, preludes, defines, native links, and dependencies) embedded inside <a href="std_build_workspace.struct.Workspace.html"><code>Workspace</code></a> via <code>using pkg: PackageSpec</code>.</p>
+</div>
+<section id="fields">
+  <h3 class="sub-heading">Fields</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr id="field-name"><td class="col-name"><code>name</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a></code></td><td class="col-desc">The package's name, source root folder, and default entry file.</td></tr>
+    <tr id="field-path"><td class="col-name"><code>path</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a></code></td><td class="col-desc"><span class="muted-dash">—</span></td></tr>
+    <tr id="field-entry"><td class="col-name"><code>entry</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a></code></td><td class="col-desc"><span class="muted-dash">—</span></td></tr>
+    <tr id="field-constants"><td class="col-name"><code>constants</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<a class="tok-type tok-link" href="std_build_workspace.struct.Constant.html">Constant</a>)</code></td><td class="col-desc">Package-wide compile-time constants inherited by all artifacts.</td></tr>
+    <tr id="field-links"><td class="col-name"><code>links</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<a class="tok-type tok-link" href="std_core_compiler.struct.LinkSpec.html">LinkSpec</a>)</code></td><td class="col-desc">Package-wide native library links inherited by all artifacts.</td></tr>
+    <tr id="field-preludes"><td class="col-name"><code>preludes</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>)</code></td><td class="col-desc">Automatic prelude module paths (defaults to <code>[&quot;std.core.prelude&quot;, &quot;std.prelude&quot;]</code>).</td></tr>
+    <tr id="field-removedPreludes"><td class="col-name"><code>removedPreludes</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>)</code></td><td class="col-desc">Prelude module paths explicitly removed via <code>PackageSpec.removePrelude</code>.</td></tr>
+    <tr id="field-preludesCleared"><td class="col-name"><code>preludesCleared</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></td><td class="col-desc"><code>true</code> once <code>PackageSpec.clearPreludes</code> is called.</td></tr>
+    <tr id="field-customPreludes"><td class="col-name"><code>customPreludes</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></td><td class="col-desc"><code>true</code> once any prelude method is called.</td></tr>
+    <tr id="field-extraFiles"><td class="col-name"><code>extraFiles</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<a class="tok-type tok-link" href="std_build_workspace.struct.SourceMount.html">SourceMount</a>)</code></td><td class="col-desc">Individual <code>.dk</code> source files explicitly added via <code>PackageSpec.addFile</code>.</td></tr>
+    <tr id="field-syntaxFiles"><td class="col-name"><code>syntaxFiles</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<span class="tok-type">SyntaxMount</span>)</code></td><td class="col-desc">Priority syntax-form <code>.dk</code> files added via <code>PackageSpec.addSyntax</code> (parsed first and blocking).</td></tr>
+    <tr id="field-extraModules"><td class="col-name"><code>extraModules</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<a class="tok-type tok-link" href="std_build_workspace.struct.SourceMount.html">SourceMount</a>)</code></td><td class="col-desc">Module directories explicitly globbed and mounted via <code>PackageSpec.addModule</code>.</td></tr>
+    <tr id="field-deps"><td class="col-name"><code>deps</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<span class="tok-type">OwnedDep</span>)</code></td><td class="col-desc">Declared external package dependencies (via <code>PackageSpec.dependency</code>).</td></tr>
+    <tr id="field-stdOptions"><td class="col-name"><code>stdOptions</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<a class="tok-type tok-link" href="std_core_compiler.struct.PackageOption.html">PackageOption</a>)</code></td><td class="col-desc">Typed options passed to <code>std/pkg.dk</code> via <code>PackageSpec.configureStd</code>.</td></tr>
+    <tr id="field-registry"><td class="col-name"><code>registry</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>)</code></td><td class="col-desc">Optional package registry URL or local index directory for <code>.version(...)</code> dependencies.</td></tr>
+    <tr id="field-cLibs"><td class="col-name"><code>cLibs</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<span class="tok-type">OwnedCLib</span>)</code></td><td class="col-desc">C/C++/ObjC static libraries compiled via <code>PackageSpec.cLibrary</code>.</td></tr>
+    <tr id="field-swiftLibs"><td class="col-name"><code>swiftLibs</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<span class="tok-type">OwnedSwiftLib</span>)</code></td><td class="col-desc">Swift static libraries compiled via <code>PackageSpec.swiftLibrary</code>.</td></tr>
+    <tr id="field-pkgConfigs"><td class="col-name"><code>pkgConfigs</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>)</code></td><td class="col-desc">System libraries resolved via <code>pkg-config</code> (<code>PackageSpec.linkPkgConfig</code>).</td></tr>
+  </tbody></table></div>
+</section>
+<div class="section-divider" id="methods">Implementations</div>
+<section class="ext-block" id="extend-1111">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">PackageSpec</span></code><a class="anchor-link" href="#extend-1111" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-new-1112">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>new</code><a class="anchor-link" href="#fn-new-1112" aria-label="Link to new">#</a></h4><a class="src-link" href="src/std_build_workspace.html#L657-L681" title="Jump to source (L657)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">new</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Creates a default package configuration with standard preludes enabled.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-addPrelude-1113">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>addPrelude</code><a class="anchor-link" href="#fn-addPrelude-1113" aria-label="Link to addPrelude">#</a></h4><a class="src-link" href="src/std_build_workspace.html#L684-L699" title="Jump to source (L684)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">addPrelude</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, modulePath: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Appends a prelude module path automatically imported into every user source file.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-removePrelude-1114">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>removePrelude</code><a class="anchor-link" href="#fn-removePrelude-1114" aria-label="Link to removePrelude">#</a></h4><a class="src-link" href="src/std_build_workspace.html#L702-L717" title="Jump to source (L702)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">removePrelude</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, modulePath: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Removes <code>modulePath</code> from automatic preludes.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-clearPreludes-1115">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>clearPreludes</code><a class="anchor-link" href="#fn-clearPreludes-1115" aria-label="Link to clearPreludes">#</a></h4><a class="src-link" href="src/std_build_workspace.html#L720-L725" title="Jump to source (L720)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">clearPreludes</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Removes all automatic preludes for user source files (explicit <code>use std.*</code> still works).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-addFile-1116">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>addFile</code><a class="anchor-link" href="#fn-addFile-1116" aria-label="Link to addFile">#</a></h4><a class="src-link" href="src/std_build_workspace.html#L728-L730" title="Jump to source (L728)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">addFile</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, path: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>, module: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Manually adds a single <code>.dk</code> source file to the package.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-addSyntax-1117">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>addSyntax</code><a class="anchor-link" href="#fn-addSyntax-1117" aria-label="Link to addSyntax">#</a></h4><a class="src-link" href="src/std_build_workspace.html#L734-L736" title="Jump to source (L734)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">addSyntax</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">inout</span> <span class="tok-kw">self</span>,
+    path: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>,
+    module: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+    prelude: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">false</span>,
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Registers a syntax-form <code>.dk</code> file that is parsed first and blocks until its grammar is ready. When <code>prelude</code> is <code>true</code>, its syntax forms are auto-imported globally without <code>use.syntax</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-addModule-1118">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>addModule</code><a class="anchor-link" href="#fn-addModule-1118" aria-label="Link to addModule">#</a></h4><a class="src-link" href="src/std_build_workspace.html#L739-L741" title="Jump to source (L739)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">addModule</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, dir: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>, name: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Manually globs all <code>.dk</code> files inside directory <code>dir</code> and mounts them as a module.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-setRegistry-1119">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>setRegistry</code><a class="anchor-link" href="#fn-setRegistry-1119" aria-label="Link to setRegistry">#</a></h4><a class="src-link" href="src/std_build_workspace.html#L744-L746" title="Jump to source (L744)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">setRegistry</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, url: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Sets the package registry index URL or local directory for <code>.version(...)</code> dependencies.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-dependency-1120">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>dependency</code><a class="anchor-link" href="#fn-dependency-1120" aria-label="Link to dependency">#</a></h4><a class="src-link" href="src/std_build_workspace.html#L754-L779" title="Jump to source (L754)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@borrows</span>(name, source, permissions)
+<span class="tok-fn">dependency</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">inout</span> <span class="tok-kw">self</span>,
+    name: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>,
+    source: <a class="tok-type tok-link" href="std_core_compiler.enum.DepSource.html">DepSource</a>,
+    permissions: []<a class="tok-type tok-link" href="std_core_compiler.enum.Permission.html">Permission</a> = [.all],
+    options: []<a class="tok-type tok-link" href="std_core_compiler.struct.PackageOption.html">PackageOption</a> = [],
+    trusted: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">true</span>,
+) -&gt; <a class="tok-type tok-link" href="std_core_compiler.struct.DepSpec.html">DepSpec</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Declares (or overrides) a package dependency importable via <code>use &lt;name&gt;...</code>.</p>
+<p>When <code>trusted</code> is <code>true</code> (default), <code>permissions</code> defaults to <code>[.all]</code>, and the package's <code>p.addPlugin(...)</code> plugins and <code>p.addSyntax(..., prelude = true)</code> global syntax preludes are enabled. When <code>trusted</code> is <code>false</code>, plugins are disabled, syntax preludes are downgraded to explicit <code>use.syntax</code> only, and <code>permissions</code> defaults to <code>[]</code> unless granular capabilities are explicitly passed.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-dependencyWith-1121">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>dependencyWith</code><a class="anchor-link" href="#fn-dependencyWith-1121" aria-label="Link to dependencyWith">#</a></h4><a class="src-link" href="src/std_build_workspace.html#L782-L810" title="Jump to source (L782)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@borrows</span>(name, source, permissions)
+<span class="tok-fn">dependencyWith</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">inout</span> <span class="tok-kw">self</span>,
+    name: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>,
+    source: <a class="tok-type tok-link" href="std_core_compiler.enum.DepSource.html">DepSource</a>,
+    <span class="tok-type">$O</span>: <span class="tok-kw">type</span>,
+    options: <span class="tok-type">O</span>,
+    permissions: []<a class="tok-type tok-link" href="std_core_compiler.enum.Permission.html">Permission</a> = [.all],
+    trusted: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">true</span>,
+) -&gt; <a class="tok-type tok-link" href="std_core_compiler.struct.DepSpec.html">DepSpec</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Declares (or overrides) a package dependency with options supplied as any concrete struct value.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-configureStd-1122">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>configureStd</code><a class="anchor-link" href="#fn-configureStd-1122" aria-label="Link to configureStd">#</a></h4><a class="src-link" href="src/std_build_workspace.html#L813-L817" title="Jump to source (L813)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">configureStd</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, options: []<a class="tok-type tok-link" href="std_core_compiler.struct.PackageOption.html">PackageOption</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Passes typed options to <code>std/pkg.dk</code>'s <code>Options</code> struct (e.g. <code>w.configureStd([b.opt(&quot;core&quot;, true)])</code>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-configureStdWith-1123">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>configureStdWith</code><a class="anchor-link" href="#fn-configureStdWith-1123" aria-label="Link to configureStdWith">#</a></h4><a class="src-link" href="src/std_build_workspace.html#L820-L822" title="Jump to source (L820)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">configureStdWith</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, <span class="tok-type">$O</span>: <span class="tok-kw">type</span>, options: <span class="tok-type">O</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Passes options from a concrete struct value to <code>std/pkg.dk</code>'s <code>Options</code> struct.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-define-1124">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>define</code><a class="anchor-link" href="#fn-define-1124" aria-label="Link to define">#</a></h4><a class="src-link" href="src/std_build_workspace.html#L825-L827" title="Jump to source (L825)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">define</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, name: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>, value: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Defines a string compile-time constant inherited by all artifacts (<code>define(str, name)</code>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-defineVal-1125">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>defineVal</code><a class="anchor-link" href="#fn-defineVal-1125" aria-label="Link to defineVal">#</a></h4><a class="src-link" href="src/std_build_workspace.html#L830-L832" title="Jump to source (L830)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">defineVal</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, name: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>, value: <a class="tok-type tok-link" href="std_build_workspace.enum.DefineValue.html">DefineValue</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Defines a typed compile-time constant inherited by all artifacts.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-defineInt-1126">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>defineInt</code><a class="anchor-link" href="#fn-defineInt-1126" aria-label="Link to defineInt">#</a></h4><a class="src-link" href="src/std_build_workspace.html#L835-L837" title="Jump to source (L835)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">defineInt</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, name: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>, value: <span class="tok-type">i64</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Defines an integer compile-time constant (<code>define(i64, name)</code>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-defineBool-1127">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>defineBool</code><a class="anchor-link" href="#fn-defineBool-1127" aria-label="Link to defineBool">#</a></h4><a class="src-link" href="src/std_build_workspace.html#L840-L842" title="Jump to source (L840)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">defineBool</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, name: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>, value: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Defines a boolean compile-time constant (<code>define(bool, name)</code>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-link-1128">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>link</code><a class="anchor-link" href="#fn-link-1128" aria-label="Link to link">#</a></h4><a class="src-link" href="src/std_build_workspace.html#L845-L847" title="Jump to source (L845)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">link</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, library: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Links a dynamic native library into every artifact.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-linkSpec-1129">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>linkSpec</code><a class="anchor-link" href="#fn-linkSpec-1129" aria-label="Link to linkSpec">#</a></h4><a class="src-link" href="src/std_build_workspace.html#L850-L852" title="Jump to source (L850)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">linkSpec</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, spec: <a class="tok-type tok-link" href="std_core_compiler.struct.LinkSpec.html">LinkSpec</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Links a typed <a href="std_core_compiler.struct.LinkSpec.html"><code>LinkSpec</code></a> (dynamic, static, framework, or searchPath) into every artifact.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-linkFramework-1130">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>linkFramework</code><a class="anchor-link" href="#fn-linkFramework-1130" aria-label="Link to linkFramework">#</a></h4><a class="src-link" href="src/std_build_workspace.html#L855-L857" title="Jump to source (L855)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">linkFramework</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, name: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Links an Apple framework (<code>-framework &lt;name&gt;</code>) into every artifact.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-addLibraryPath-1131">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>addLibraryPath</code><a class="anchor-link" href="#fn-addLibraryPath-1131" aria-label="Link to addLibraryPath">#</a></h4><a class="src-link" href="src/std_build_workspace.html#L860-L862" title="Jump to source (L860)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">addLibraryPath</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, path: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Adds a native library search directory (<code>-L&lt;path&gt;</code>) for every artifact.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-cLibrary-1132">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>cLibrary</code><a class="anchor-link" href="#fn-cLibrary-1132" aria-label="Link to cLibrary">#</a></h4><a class="src-link" href="src/std_build_workspace.html#L865-L867" title="Jump to source (L865)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">cLibrary</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, cfg: <a class="tok-type tok-link" href="std_core_compiler.struct.CLibConfig.html">CLibConfig</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Compiles and links a C/C++/ObjC static library into every artifact, registering its include dirs for <code>use @c(...)</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-swiftLibrary-1133">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>swiftLibrary</code><a class="anchor-link" href="#fn-swiftLibrary-1133" aria-label="Link to swiftLibrary">#</a></h4><a class="src-link" href="src/std_build_workspace.html#L870-L872" title="Jump to source (L870)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">swiftLibrary</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, cfg: <a class="tok-type tok-link" href="std_core_compiler.struct.SwiftLibConfig.html">SwiftLibConfig</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Compiles and links a Swift static library into every artifact, registering its generated bridging header dir.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-linkPkgConfig-1134">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>linkPkgConfig</code><a class="anchor-link" href="#fn-linkPkgConfig-1134" aria-label="Link to linkPkgConfig">#</a></h4><a class="src-link" href="src/std_build_workspace.html#L875-L877" title="Jump to source (L875)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">linkPkgConfig</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, name: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Resolves and links a system library via <code>pkg-config --cflags --libs &lt;name&gt;</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-applyToJob-1135">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>applyToJob</code><a class="anchor-link" href="#fn-applyToJob-1135" aria-label="Link to applyToJob">#</a></h4><a class="src-link" href="src/std_build_workspace.html#L880-L931" title="Jump to source (L880)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">applyToJob</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, job: <a class="tok-type tok-link" href="std_core_compiler.struct.Job.html">Job</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Applies this package's preludes, manual files/modules, dependencies, defines, and links to <code>job</code>.</p>
+  </div>
+</section>
+</section>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

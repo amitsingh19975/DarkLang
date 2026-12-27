@@ -1,0 +1,837 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>tosa — IR operations</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-book">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="ops.html">IR operations</a><span class="crumb-sep">/</span><span class="crumb-current">tosa</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="nav-group">
+  <div class="nav-group-title"><a href="ir.html">The IR guide</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="ir-getting-started.html"><span class="nav-link-name">Getting started with DIL</span></a></li>
+    <li><a class="nav-link" href="ir-syntax.html"><span class="nav-link-name">The two syntaxes</span></a></li>
+    <li><a class="nav-link" href="ir-values-and-types.html"><span class="nav-link-name">Values and types</span></a></li>
+    <li><a class="nav-link" href="ir-control-flow.html"><span class="nav-link-name">Control flow</span></a></li>
+    <li><a class="nav-link" href="ir-memory.html"><span class="nav-link-name">Memory</span></a></li>
+    <li><a class="nav-link" href="ir-attributes.html"><span class="nav-link-name">Attributes with a meaning</span></a></li>
+    <li><a class="nav-link" href="ir-passes.html"><span class="nav-link-name">Passes and pipelines</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="irref.html">IR reference</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="irref-overview.html"><span class="nav-link-name">DIL language reference</span></a></li>
+    <li><a class="nav-link" href="irref-lexical.html"><span class="nav-link-name">Lexical structure</span></a></li>
+    <li><a class="nav-link" href="irref-types.html"><span class="nav-link-name">Types</span></a></li>
+    <li><a class="nav-link" href="irref-attributes.html"><span class="nav-link-name">Attributes</span></a></li>
+    <li><a class="nav-link" href="irref-aliases.html"><span class="nav-link-name">Aliases</span></a></li>
+    <li><a class="nav-link" href="irref-operations.html"><span class="nav-link-name">Operations</span></a></li>
+    <li><a class="nav-link" href="irref-grammar.html"><span class="nav-link-name">Grammar</span></a></li>
+    <li><a class="nav-link" href="irref-affine.html"><span class="nav-link-name">Affine maps and sets</span></a></li>
+    <li><a class="nav-link" href="irref-panics.html"><span class="nav-link-name">Panics, format strings and capture tables</span></a></li>
+    <li><a class="nav-link" href="irref-generics.html"><span class="nav-link-name">Generics (rewrite)</span></a></li>
+    <li><a class="nav-link" href="irref-asm.html"><span class="nav-link-name">Inline assembly</span></a></li>
+    <li><a class="nav-link" href="irref-gpu.html"><span class="nav-link-name">GPU kernels</span></a></li>
+    <li><a class="nav-link" href="irref-stdlib.html"><span class="nav-link-name">The first dialects: <code>arith</code> and <code>func</code></span></a></li>
+    <li><a class="nav-link" href="irref-verify.html"><span class="nav-link-name">Checking and the standard pipeline</span></a></li>
+    <li><a class="nav-link" href="irref-verification.html"><span class="nav-link-name">Verification (design; phases 0 to 2 built, phase 3 started)</span></a></li>
+    <li><a class="nav-link" href="irref-declarative.html"><span class="nav-link-name">Declarative op descriptions</span></a></li>
+    <li><a class="nav-link" href="irref-dialects.html"><span class="nav-link-name">Writing a dialect</span></a></li>
+    <li><a class="nav-link" href="irref-builder.html"><span class="nav-link-name">The builder</span></a></li>
+    <li><a class="nav-link" href="irref-converter.html"><span class="nav-link-name">From text to IR: the converter</span></a></li>
+    <li><a class="nav-link" href="irref-recovery.html"><span class="nav-link-name">Error recovery</span></a></li>
+    <li><a class="nav-link" href="irref-testing.html"><span class="nav-link-name">Testing</span></a></li>
+    <li><a class="nav-link" href="irref-vm.html"><span class="nav-link-name">The VM</span></a></li>
+    <li><a class="nav-link" href="irref-jit.html"><span class="nav-link-name">The JIT</span></a></li>
+    <li><a class="nav-link" href="irref-differences.html"><span class="nav-link-name">Differences from MLIR, planned work, limits</span></a></li>
+    <li><a class="nav-link" href="irref-leftovers.html"><span class="nav-link-name">Leftovers: known limitations and caveats</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="ops.html">IR operations</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="op-acc.html"><span class="nav-link-name">acc</span></a></li>
+    <li><a class="nav-link" href="op-affine.html"><span class="nav-link-name">affine</span></a></li>
+    <li><a class="nav-link" href="op-amdgpu.html"><span class="nav-link-name">amdgpu</span></a></li>
+    <li><a class="nav-link" href="op-arith.html"><span class="nav-link-name">arith</span></a></li>
+    <li><a class="nav-link" href="op-arm_neon.html"><span class="nav-link-name">arm_neon</span></a></li>
+    <li><a class="nav-link" href="op-arm_sme.html"><span class="nav-link-name">arm_sme</span></a></li>
+    <li><a class="nav-link" href="op-arm_sve.html"><span class="nav-link-name">arm_sve</span></a></li>
+    <li><a class="nav-link" href="op-array.html"><span class="nav-link-name">array</span></a></li>
+    <li><a class="nav-link" href="op-asm.html"><span class="nav-link-name">asm</span></a></li>
+    <li><a class="nav-link" href="op-async.html"><span class="nav-link-name">async</span></a></li>
+    <li><a class="nav-link" href="op-bufferization.html"><span class="nav-link-name">bufferization</span></a></li>
+    <li><a class="nav-link" href="op-builtin.html"><span class="nav-link-name">builtin</span></a></li>
+    <li><a class="nav-link" href="op-cf.html"><span class="nav-link-name">cf</span></a></li>
+    <li><a class="nav-link" href="op-complex.html"><span class="nav-link-name">complex</span></a></li>
+    <li><a class="nav-link" href="op-contract.html"><span class="nav-link-name">contract</span></a></li>
+    <li><a class="nav-link" href="op-coro.html"><span class="nav-link-name">coro</span></a></li>
+    <li><a class="nav-link" href="op-dyn.html"><span class="nav-link-name">dyn</span></a></li>
+    <li><a class="nav-link" href="op-emitc.html"><span class="nav-link-name">emitc</span></a></li>
+    <li><a class="nav-link" href="op-func.html"><span class="nav-link-name">func</span></a></li>
+    <li><a class="nav-link" href="op-gen.html"><span class="nav-link-name">gen</span></a></li>
+    <li><a class="nav-link" href="op-gpu.html"><span class="nav-link-name">gpu</span></a></li>
+    <li><a class="nav-link" href="op-index.html"><span class="nav-link-name">index</span></a></li>
+    <li><a class="nav-link" href="op-irdl.html"><span class="nav-link-name">irdl</span></a></li>
+    <li><a class="nav-link" href="op-layout.html"><span class="nav-link-name">layout</span></a></li>
+    <li><a class="nav-link" href="op-linalg.html"><span class="nav-link-name">linalg</span></a></li>
+    <li><a class="nav-link" href="op-llvm.html"><span class="nav-link-name">llvm</span></a></li>
+    <li><a class="nav-link" href="op-math.html"><span class="nav-link-name">math</span></a></li>
+    <li><a class="nav-link" href="op-memref.html"><span class="nav-link-name">memref</span></a></li>
+    <li><a class="nav-link" href="op-mpi.html"><span class="nav-link-name">mpi</span></a></li>
+    <li><a class="nav-link" href="op-nvgpu.html"><span class="nav-link-name">nvgpu</span></a></li>
+    <li><a class="nav-link" href="op-nvvm.html"><span class="nav-link-name">nvvm</span></a></li>
+    <li><a class="nav-link" href="op-omp.html"><span class="nav-link-name">omp</span></a></li>
+    <li><a class="nav-link" href="op-pdl.html"><span class="nav-link-name">pdl</span></a></li>
+    <li><a class="nav-link" href="op-pdl_interp.html"><span class="nav-link-name">pdl_interp</span></a></li>
+    <li><a class="nav-link" href="op-quant.html"><span class="nav-link-name">quant</span></a></li>
+    <li><a class="nav-link" href="op-rewrite.html"><span class="nav-link-name">rewrite</span></a></li>
+    <li><a class="nav-link" href="op-rocdl.html"><span class="nav-link-name">rocdl</span></a></li>
+    <li><a class="nav-link" href="op-scf.html"><span class="nav-link-name">scf</span></a></li>
+    <li><a class="nav-link" href="op-shape.html"><span class="nav-link-name">shape</span></a></li>
+    <li><a class="nav-link" href="op-shard.html"><span class="nav-link-name">shard</span></a></li>
+    <li><a class="nav-link" href="op-smt.html"><span class="nav-link-name">smt</span></a></li>
+    <li><a class="nav-link" href="op-sparse_tensor.html"><span class="nav-link-name">sparse_tensor</span></a></li>
+    <li><a class="nav-link" href="op-spirv.html"><span class="nav-link-name">spirv</span></a></li>
+    <li><a class="nav-link" href="op-struct.html"><span class="nav-link-name">struct</span></a></li>
+    <li><a class="nav-link" href="op-target.html"><span class="nav-link-name">target</span></a></li>
+    <li><a class="nav-link" href="op-tensor.html"><span class="nav-link-name">tensor</span></a></li>
+    <li><a class="nav-link is-active" href="op-tosa.html"><span class="nav-link-name">tosa</span></a></li>
+    <li><a class="nav-link" href="op-transform.html"><span class="nav-link-name">transform</span></a></li>
+    <li><a class="nav-link" href="op-type.html"><span class="nav-link-name">type</span></a></li>
+    <li><a class="nav-link" href="op-ub.html"><span class="nav-link-name">ub</span></a></li>
+    <li><a class="nav-link" href="op-vcix.html"><span class="nav-link-name">vcix</span></a></li>
+    <li><a class="nav-link" href="op-vector.html"><span class="nav-link-name">vector</span></a></li>
+    <li><a class="nav-link" href="op-wasmssa.html"><span class="nav-link-name">wasmssa</span></a></li>
+    <li><a class="nav-link" href="op-x86.html"><span class="nav-link-name">x86</span></a></li>
+    <li><a class="nav-link" href="op-xegpu.html"><span class="nav-link-name">xegpu</span></a></li>
+    <li><a class="nav-link" href="op-xevm.html"><span class="nav-link-name">xevm</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="book.html">The language →</a></div>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">IR operations</div>
+<h1>tosa</h1>
+<p>The Tensor Operator Set Architecture: a fixed set of machine-learning operators, mirrored from MLIR's <code>tosa</code>.</p>
+<p>103 operations.</p>
+<h2 class="book-heading" id="tosa-abs">tosa.abs</h2>
+<p>Operands: <code>input1</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.abs&quot;</span>(%input1) : (type-of-input1) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-add">tosa.add</h2>
+<p>Operands: <code>input1,input2</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.add&quot;</span>(%input1, %input2) : (type-of-input1, type-of-input2) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-add-shape">tosa.add_shape</h2>
+<p>Operands: <code>input1,input2</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.add_shape&quot;</span>(%input1, %input2) : (type-of-input1, type-of-input2) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-apply-scale">tosa.apply_scale</h2>
+<p>Operands: <code>value,multiplier,shift</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.apply_scale&quot;</span>(%value, %multiplier, %shift) : (type-of-value, type-of-multiplier, type-of-shift) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-argmax">tosa.argmax</h2>
+<p>Operands: <code>input</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.argmax&quot;</span>(%input) : (type-of-input) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-argmin">tosa.argmin</h2>
+<p>Operands: <code>input</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.argmin&quot;</span>(%input) : (type-of-input) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-arithmetic-right-shift">tosa.arithmetic_right_shift</h2>
+<p>Operands: <code>input1,input2</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.arithmetic_right_shift&quot;</span>(%input1, %input2) : (type-of-input1, type-of-input2) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-assert-equal-shape">tosa.assert_equal_shape</h2>
+<p>Operands: <code>input1,input2</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;tosa.assert_equal_shape&quot;</span>(%input1, %input2) : (type-of-input1, type-of-input2) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-avg-pool2d">tosa.avg_pool2d</h2>
+<p>Operands: <code>input,input_zp,output_zp</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.avg_pool2d&quot;</span>(%input, %input_zp, %output_zp) : (type-of-input, type-of-input_zp, type-of-output_zp) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-avg-pool2d-adaptive">tosa.avg_pool2d_adaptive</h2>
+<p>Operands: <code>input,input_zp,output_zp,kernel,stride,pad</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.avg_pool2d_adaptive&quot;</span>(%input, %input_zp, %output_zp, %kernel, %stride, %pad) : (type-of-input, type-of-input_zp, type-of-output_zp, type-of-kernel, type-of-stride, type-of-pad) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-bitwise-and">tosa.bitwise_and</h2>
+<p>Operands: <code>input1,input2</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.bitwise_and&quot;</span>(%input1, %input2) : (type-of-input1, type-of-input2) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-bitwise-not">tosa.bitwise_not</h2>
+<p>Operands: <code>input1</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.bitwise_not&quot;</span>(%input1) : (type-of-input1) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-bitwise-or">tosa.bitwise_or</h2>
+<p>Operands: <code>input1,input2</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.bitwise_or&quot;</span>(%input1, %input2) : (type-of-input1, type-of-input2) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-bitwise-xor">tosa.bitwise_xor</h2>
+<p>Operands: <code>input1,input2</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.bitwise_xor&quot;</span>(%input1, %input2) : (type-of-input1, type-of-input2) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-cast">tosa.cast</h2>
+<p>Operands: <code>input</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.cast&quot;</span>(%input) : (type-of-input) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-cast-from-block-scaled">tosa.cast_from_block_scaled</h2>
+<p>Operands: <code>input_data,input_scale</code></p>
+<p>Results: <code>output_data</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output_data = <span class="tok-str">&quot;tosa.cast_from_block_scaled&quot;</span>(%input_data, %input_scale) : (type-of-input_data, type-of-input_scale) -&gt; (type-of-output_data)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-cast-to-block-scaled">tosa.cast_to_block_scaled</h2>
+<p>Operands: <code>input_data</code></p>
+<p>Results: <code>output_data,output_scale</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output_data, %output_scale = <span class="tok-str">&quot;tosa.cast_to_block_scaled&quot;</span>(%input_data) : (type-of-input_data) -&gt; (type-of-output_data, type-of-output_scale)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-ceil">tosa.ceil</h2>
+<p>Operands: <code>input1</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.ceil&quot;</span>(%input1) : (type-of-input1) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-clamp">tosa.clamp</h2>
+<p>Operands: <code>input</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.clamp&quot;</span>(%input) : (type-of-input) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-clz">tosa.clz</h2>
+<p>Operands: <code>input1</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.clz&quot;</span>(%input1) : (type-of-input1) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-concat">tosa.concat</h2>
+<p>Operands: <code>input1*</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.concat&quot;</span>(%input1*) : (type-of-input1*) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-concat-shape">tosa.concat_shape</h2>
+<p>Operands: <code>input*</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.concat_shape&quot;</span>(%input*) : (type-of-input*) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-cond-if">tosa.cond_if</h2>
+<p>Operands: <code>condition,input_list*</code></p>
+<p>Results: <code>output_list*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output_list* = <span class="tok-str">&quot;tosa.cond_if&quot;</span>(%condition, %input_list*) : (type-of-condition, type-of-input_list*) -&gt; (type-of-output_list*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-const">tosa.const</h2>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.const&quot;</span>() : () -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-const-shape">tosa.const_shape</h2>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.const_shape&quot;</span>() : () -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-conv2d">tosa.conv2d</h2>
+<p>Operands: <code>input,weight,bias,input_zp,weight_zp</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.conv2d&quot;</span>(%input, %weight, %bias, %input_zp, %weight_zp) : (type-of-input, type-of-weight, type-of-bias, type-of-input_zp, type-of-weight_zp) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-conv2d-block-scaled">tosa.conv2d_block_scaled</h2>
+<p>Operands: <code>input_data,input_scale,weight_data,weight_scale,bias,pad,stride,dilation</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.conv2d_block_scaled&quot;</span>(%input_data, %input_scale, %weight_data, %weight_scale, %bias, %pad, %stride, %dilation) : (type-of-input_data, type-of-input_scale, type-of-weight_data, type-of-weight_scale, type-of-bias, type-of-pad, type-of-stride, type-of-dilation) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-conv3d">tosa.conv3d</h2>
+<p>Operands: <code>input,weight,bias,input_zp,weight_zp</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.conv3d&quot;</span>(%input, %weight, %bias, %input_zp, %weight_zp) : (type-of-input, type-of-weight, type-of-bias, type-of-input_zp, type-of-weight_zp) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-cos">tosa.cos</h2>
+<p>Operands: <code>input1</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.cos&quot;</span>(%input1) : (type-of-input1) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-custom">tosa.custom</h2>
+<p>Operands: <code>input_list*</code></p>
+<p>Results: <code>output_list*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output_list* = <span class="tok-str">&quot;tosa.custom&quot;</span>(%input_list*) : (type-of-input_list*) -&gt; (type-of-output_list*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-depthwise-conv2d">tosa.depthwise_conv2d</h2>
+<p>Operands: <code>input,weight,bias,input_zp,weight_zp</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.depthwise_conv2d&quot;</span>(%input, %weight, %bias, %input_zp, %weight_zp) : (type-of-input, type-of-weight, type-of-bias, type-of-input_zp, type-of-weight_zp) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-dim">tosa.dim</h2>
+<p>Operands: <code>input1</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.dim&quot;</span>(%input1) : (type-of-input1) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-div-ceil-shape">tosa.div_ceil_shape</h2>
+<p>Operands: <code>input1,input2</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.div_ceil_shape&quot;</span>(%input1, %input2) : (type-of-input1, type-of-input2) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-div-floor-shape">tosa.div_floor_shape</h2>
+<p>Operands: <code>input1,input2</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.div_floor_shape&quot;</span>(%input1, %input2) : (type-of-input1, type-of-input2) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-equal">tosa.equal</h2>
+<p>Operands: <code>input1,input2</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.equal&quot;</span>(%input1, %input2) : (type-of-input1, type-of-input2) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-erf">tosa.erf</h2>
+<p>Operands: <code>input</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.erf&quot;</span>(%input) : (type-of-input) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-exp">tosa.exp</h2>
+<p>Operands: <code>input1</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.exp&quot;</span>(%input1) : (type-of-input1) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-exp2-shape">tosa.exp2_shape</h2>
+<p>Operands: <code>input</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.exp2_shape&quot;</span>(%input) : (type-of-input) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-fft2d">tosa.fft2d</h2>
+<p>Operands: <code>input_real,input_imag</code></p>
+<p>Results: <code>output_real,output_imag</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output_real, %output_imag = <span class="tok-str">&quot;tosa.fft2d&quot;</span>(%input_real, %input_imag) : (type-of-input_real, type-of-input_imag) -&gt; (type-of-output_real, type-of-output_imag)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-floor">tosa.floor</h2>
+<p>Operands: <code>input1</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.floor&quot;</span>(%input1) : (type-of-input1) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-gather">tosa.gather</h2>
+<p>Operands: <code>values,indices</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.gather&quot;</span>(%values, %indices) : (type-of-values, type-of-indices) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-greater">tosa.greater</h2>
+<p>Operands: <code>input1,input2</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.greater&quot;</span>(%input1, %input2) : (type-of-input1, type-of-input2) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-greater-equal">tosa.greater_equal</h2>
+<p>Operands: <code>input1,input2</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.greater_equal&quot;</span>(%input1, %input2) : (type-of-input1, type-of-input2) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-identity">tosa.identity</h2>
+<p>Operands: <code>input1</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.identity&quot;</span>(%input1) : (type-of-input1) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-intdiv">tosa.intdiv</h2>
+<p>Operands: <code>input1,input2</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.intdiv&quot;</span>(%input1, %input2) : (type-of-input1, type-of-input2) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-log">tosa.log</h2>
+<p>Operands: <code>input1</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.log&quot;</span>(%input1) : (type-of-input1) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-log2-ceil-shape">tosa.log2_ceil_shape</h2>
+<p>Operands: <code>input</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.log2_ceil_shape&quot;</span>(%input) : (type-of-input) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-log2-floor-shape">tosa.log2_floor_shape</h2>
+<p>Operands: <code>input</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.log2_floor_shape&quot;</span>(%input) : (type-of-input) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-logical-and">tosa.logical_and</h2>
+<p>Operands: <code>input1,input2</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.logical_and&quot;</span>(%input1, %input2) : (type-of-input1, type-of-input2) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-logical-left-shift">tosa.logical_left_shift</h2>
+<p>Operands: <code>input1,input2</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.logical_left_shift&quot;</span>(%input1, %input2) : (type-of-input1, type-of-input2) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-logical-not">tosa.logical_not</h2>
+<p>Operands: <code>input1</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.logical_not&quot;</span>(%input1) : (type-of-input1) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-logical-or">tosa.logical_or</h2>
+<p>Operands: <code>input1,input2</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.logical_or&quot;</span>(%input1, %input2) : (type-of-input1, type-of-input2) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-logical-right-shift">tosa.logical_right_shift</h2>
+<p>Operands: <code>input1,input2</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.logical_right_shift&quot;</span>(%input1, %input2) : (type-of-input1, type-of-input2) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-logical-xor">tosa.logical_xor</h2>
+<p>Operands: <code>input1,input2</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.logical_xor&quot;</span>(%input1, %input2) : (type-of-input1, type-of-input2) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-matmul">tosa.matmul</h2>
+<p>Operands: <code>a,b,a_zp,b_zp</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.matmul&quot;</span>(%a, %b, %a_zp, %b_zp) : (type-of-a, type-of-b, type-of-a_zp, type-of-b_zp) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-matmul-t">tosa.matmul_t</h2>
+<p>Operands: <code>a,b,a_zp,b_zp</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.matmul_t&quot;</span>(%a, %b, %a_zp, %b_zp) : (type-of-a, type-of-b, type-of-a_zp, type-of-b_zp) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-matmul-t-block-scaled">tosa.matmul_t_block_scaled</h2>
+<p>Operands: <code>a_data,a_scale,b_data,b_scale</code></p>
+<p>Results: <code>output_data</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output_data = <span class="tok-str">&quot;tosa.matmul_t_block_scaled&quot;</span>(%a_data, %a_scale, %b_data, %b_scale) : (type-of-a_data, type-of-a_scale, type-of-b_data, type-of-b_scale) -&gt; (type-of-output_data)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-max-pool2d">tosa.max_pool2d</h2>
+<p>Operands: <code>input</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.max_pool2d&quot;</span>(%input) : (type-of-input) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-max-pool2d-adaptive">tosa.max_pool2d_adaptive</h2>
+<p>Operands: <code>input,kernel,stride,pad</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.max_pool2d_adaptive&quot;</span>(%input, %kernel, %stride, %pad) : (type-of-input, type-of-kernel, type-of-stride, type-of-pad) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-max-shape">tosa.max_shape</h2>
+<p>Operands: <code>input1,input2</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.max_shape&quot;</span>(%input1, %input2) : (type-of-input1, type-of-input2) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-maximum">tosa.maximum</h2>
+<p>Operands: <code>input1,input2</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.maximum&quot;</span>(%input1, %input2) : (type-of-input1, type-of-input2) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-min-shape">tosa.min_shape</h2>
+<p>Operands: <code>input1,input2</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.min_shape&quot;</span>(%input1, %input2) : (type-of-input1, type-of-input2) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-minimum">tosa.minimum</h2>
+<p>Operands: <code>input1,input2</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.minimum&quot;</span>(%input1, %input2) : (type-of-input1, type-of-input2) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-mod-shape">tosa.mod_shape</h2>
+<p>Operands: <code>input1,input2</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.mod_shape&quot;</span>(%input1, %input2) : (type-of-input1, type-of-input2) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-mul">tosa.mul</h2>
+<p>Operands: <code>input1,input2,shift</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.mul&quot;</span>(%input1, %input2, %shift) : (type-of-input1, type-of-input2, type-of-shift) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-mul-shape">tosa.mul_shape</h2>
+<p>Operands: <code>input1,input2</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.mul_shape&quot;</span>(%input1, %input2) : (type-of-input1, type-of-input2) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-negate">tosa.negate</h2>
+<p>Operands: <code>input1,input1_zp,output_zp</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.negate&quot;</span>(%input1, %input1_zp, %output_zp) : (type-of-input1, type-of-input1_zp, type-of-output_zp) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-pad">tosa.pad</h2>
+<p>Operands: <code>input1,padding,pad_const</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.pad&quot;</span>(%input1, %padding, %pad_const) : (type-of-input1, type-of-padding, type-of-pad_const) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-pow">tosa.pow</h2>
+<p>Operands: <code>input1,input2</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.pow&quot;</span>(%input1, %input2) : (type-of-input1, type-of-input2) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-reciprocal">tosa.reciprocal</h2>
+<p>Operands: <code>input1</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.reciprocal&quot;</span>(%input1) : (type-of-input1) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-reduce-all">tosa.reduce_all</h2>
+<p>Operands: <code>input</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.reduce_all&quot;</span>(%input) : (type-of-input) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-reduce-any">tosa.reduce_any</h2>
+<p>Operands: <code>input</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.reduce_any&quot;</span>(%input) : (type-of-input) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-reduce-max">tosa.reduce_max</h2>
+<p>Operands: <code>input</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.reduce_max&quot;</span>(%input) : (type-of-input) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-reduce-min">tosa.reduce_min</h2>
+<p>Operands: <code>input</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.reduce_min&quot;</span>(%input) : (type-of-input) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-reduce-product">tosa.reduce_product</h2>
+<p>Operands: <code>input</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.reduce_product&quot;</span>(%input) : (type-of-input) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-reduce-sum">tosa.reduce_sum</h2>
+<p>Operands: <code>input</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.reduce_sum&quot;</span>(%input) : (type-of-input) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-rescale">tosa.rescale</h2>
+<p>Operands: <code>input,multiplier,shift,input_zp,output_zp</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.rescale&quot;</span>(%input, %multiplier, %shift, %input_zp, %output_zp) : (type-of-input, type-of-multiplier, type-of-shift, type-of-input_zp, type-of-output_zp) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-reshape">tosa.reshape</h2>
+<p>Operands: <code>input1,shape</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.reshape&quot;</span>(%input1, %shape) : (type-of-input1, type-of-shape) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-reshape-block-scaled">tosa.reshape_block_scaled</h2>
+<p>Operands: <code>input*,new_value_shape</code></p>
+<p>Results: <code>output*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output* = <span class="tok-str">&quot;tosa.reshape_block_scaled&quot;</span>(%input*, %new_value_shape) : (type-of-input*, type-of-new_value_shape) -&gt; (type-of-output*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-resize">tosa.resize</h2>
+<p>Operands: <code>input,scale,offset,border</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.resize&quot;</span>(%input, %scale, %offset, %border) : (type-of-input, type-of-scale, type-of-offset, type-of-border) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-reverse">tosa.reverse</h2>
+<p>Operands: <code>input1</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.reverse&quot;</span>(%input1) : (type-of-input1) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-rfft2d">tosa.rfft2d</h2>
+<p>Operands: <code>input_real</code></p>
+<p>Results: <code>output_real,output_imag</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output_real, %output_imag = <span class="tok-str">&quot;tosa.rfft2d&quot;</span>(%input_real) : (type-of-input_real) -&gt; (type-of-output_real, type-of-output_imag)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-row-gather">tosa.row_gather</h2>
+<p>Operands: <code>values,indices,row_count</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.row_gather&quot;</span>(%values, %indices, %row_count) : (type-of-values, type-of-indices, type-of-row_count) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-row-gather-block-scaled">tosa.row_gather_block_scaled</h2>
+<p>Operands: <code>values*,indices,row_count</code></p>
+<p>Results: <code>output*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output* = <span class="tok-str">&quot;tosa.row_gather_block_scaled&quot;</span>(%values*, %indices, %row_count) : (type-of-values*, type-of-indices, type-of-row_count) -&gt; (type-of-output*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-rsqrt">tosa.rsqrt</h2>
+<p>Operands: <code>input1</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.rsqrt&quot;</span>(%input1) : (type-of-input1) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-scatter">tosa.scatter</h2>
+<p>Operands: <code>values_in,indices,input</code></p>
+<p>Results: <code>values_out</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%values_out = <span class="tok-str">&quot;tosa.scatter&quot;</span>(%values_in, %indices, %input) : (type-of-values_in, type-of-indices, type-of-input) -&gt; (type-of-values_out)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-select">tosa.select</h2>
+<p>Operands: <code>input1,input2,input3</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.select&quot;</span>(%input1, %input2, %input3) : (type-of-input1, type-of-input2, type-of-input3) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-sigmoid">tosa.sigmoid</h2>
+<p>Operands: <code>input</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.sigmoid&quot;</span>(%input) : (type-of-input) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-sin">tosa.sin</h2>
+<p>Operands: <code>input1</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.sin&quot;</span>(%input1) : (type-of-input1) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-slice">tosa.slice</h2>
+<p>Operands: <code>input1,start,size</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.slice&quot;</span>(%input1, %start, %size) : (type-of-input1, type-of-start, type-of-size) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-slice-shape">tosa.slice_shape</h2>
+<p>Operands: <code>input,start,size</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.slice_shape&quot;</span>(%input, %start, %size) : (type-of-input, type-of-start, type-of-size) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-sub">tosa.sub</h2>
+<p>Operands: <code>input1,input2</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.sub&quot;</span>(%input1, %input2) : (type-of-input1, type-of-input2) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-sub-shape">tosa.sub_shape</h2>
+<p>Operands: <code>input1,input2</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.sub_shape&quot;</span>(%input1, %input2) : (type-of-input1, type-of-input2) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-table">tosa.table</h2>
+<p>Operands: <code>input1,table</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.table&quot;</span>(%input1, %table) : (type-of-input1, type-of-table) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-tanh">tosa.tanh</h2>
+<p>Operands: <code>input</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.tanh&quot;</span>(%input) : (type-of-input) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-tile">tosa.tile</h2>
+<p>Operands: <code>input1,multiples</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.tile&quot;</span>(%input1, %multiples) : (type-of-input1, type-of-multiples) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-transpose">tosa.transpose</h2>
+<p>Operands: <code>input1</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.transpose&quot;</span>(%input1) : (type-of-input1) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-transpose-conv2d">tosa.transpose_conv2d</h2>
+<p>Operands: <code>input,weight,bias,input_zp,weight_zp</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;tosa.transpose_conv2d&quot;</span>(%input, %weight, %bias, %input_zp, %weight_zp) : (type-of-input, type-of-weight, type-of-bias, type-of-input_zp, type-of-weight_zp) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-variable">tosa.variable</h2>
+<p><code>tosa</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;tosa.variable&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-variable-read">tosa.variable_read</h2>
+<p>Results: <code>output1</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output1 = <span class="tok-str">&quot;tosa.variable_read&quot;</span>() : () -&gt; (type-of-output1)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-variable-write">tosa.variable_write</h2>
+<p>Operands: <code>input1</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;tosa.variable_write&quot;</span>(%input1) : (type-of-input1) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-while-loop">tosa.while_loop</h2>
+<p>Operands: <code>input_list*</code></p>
+<p>Results: <code>output_list*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output_list* = <span class="tok-str">&quot;tosa.while_loop&quot;</span>(%input_list*) : (type-of-input_list*) -&gt; (type-of-output_list*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="tosa-yield">tosa.yield</h2>
+<p>Operands: <code>inputs*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;tosa.yield&quot;</span>(%inputs*) : (type-of-inputs*) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: terminator.</p>
+
+      </article>
+      <nav class="prev-next" aria-label="Chapter pagination">
+  <a class="pager-card" href="op-tensor.html"><span class="pager-dir">← Previous</span><span class="pager-label">tensor</span></a>
+  <a class="pager-card is-next" href="op-transform.html"><span class="pager-dir">Next →</span><span class="pager-label">transform</span></a>
+</nav>
+
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    <aside class="toc" aria-label="On this page">
+  <div class="toc-title">On this page</div>
+  <ul class="toc-list">
+    <li><a class="toc-link" href="#tosa-abs">tosa.abs</a></li>
+    <li><a class="toc-link" href="#tosa-add">tosa.add</a></li>
+    <li><a class="toc-link" href="#tosa-add-shape">tosa.add_shape</a></li>
+    <li><a class="toc-link" href="#tosa-apply-scale">tosa.apply_scale</a></li>
+    <li><a class="toc-link" href="#tosa-argmax">tosa.argmax</a></li>
+    <li><a class="toc-link" href="#tosa-argmin">tosa.argmin</a></li>
+    <li><a class="toc-link" href="#tosa-arithmetic-right-shift">tosa.arithmetic_right_shift</a></li>
+    <li><a class="toc-link" href="#tosa-assert-equal-shape">tosa.assert_equal_shape</a></li>
+    <li><a class="toc-link" href="#tosa-avg-pool2d">tosa.avg_pool2d</a></li>
+    <li><a class="toc-link" href="#tosa-avg-pool2d-adaptive">tosa.avg_pool2d_adaptive</a></li>
+    <li><a class="toc-link" href="#tosa-bitwise-and">tosa.bitwise_and</a></li>
+    <li><a class="toc-link" href="#tosa-bitwise-not">tosa.bitwise_not</a></li>
+    <li><a class="toc-link" href="#tosa-bitwise-or">tosa.bitwise_or</a></li>
+    <li><a class="toc-link" href="#tosa-bitwise-xor">tosa.bitwise_xor</a></li>
+    <li><a class="toc-link" href="#tosa-cast">tosa.cast</a></li>
+    <li><a class="toc-link" href="#tosa-cast-from-block-scaled">tosa.cast_from_block_scaled</a></li>
+    <li><a class="toc-link" href="#tosa-cast-to-block-scaled">tosa.cast_to_block_scaled</a></li>
+    <li><a class="toc-link" href="#tosa-ceil">tosa.ceil</a></li>
+    <li><a class="toc-link" href="#tosa-clamp">tosa.clamp</a></li>
+    <li><a class="toc-link" href="#tosa-clz">tosa.clz</a></li>
+    <li><a class="toc-link" href="#tosa-concat">tosa.concat</a></li>
+    <li><a class="toc-link" href="#tosa-concat-shape">tosa.concat_shape</a></li>
+    <li><a class="toc-link" href="#tosa-cond-if">tosa.cond_if</a></li>
+    <li><a class="toc-link" href="#tosa-const">tosa.const</a></li>
+    <li><a class="toc-link" href="#tosa-const-shape">tosa.const_shape</a></li>
+    <li><a class="toc-link" href="#tosa-conv2d">tosa.conv2d</a></li>
+    <li><a class="toc-link" href="#tosa-conv2d-block-scaled">tosa.conv2d_block_scaled</a></li>
+    <li><a class="toc-link" href="#tosa-conv3d">tosa.conv3d</a></li>
+    <li><a class="toc-link" href="#tosa-cos">tosa.cos</a></li>
+    <li><a class="toc-link" href="#tosa-custom">tosa.custom</a></li>
+    <li><a class="toc-link" href="#tosa-depthwise-conv2d">tosa.depthwise_conv2d</a></li>
+    <li><a class="toc-link" href="#tosa-dim">tosa.dim</a></li>
+    <li><a class="toc-link" href="#tosa-div-ceil-shape">tosa.div_ceil_shape</a></li>
+    <li><a class="toc-link" href="#tosa-div-floor-shape">tosa.div_floor_shape</a></li>
+    <li><a class="toc-link" href="#tosa-equal">tosa.equal</a></li>
+    <li><a class="toc-link" href="#tosa-erf">tosa.erf</a></li>
+    <li><a class="toc-link" href="#tosa-exp">tosa.exp</a></li>
+    <li><a class="toc-link" href="#tosa-exp2-shape">tosa.exp2_shape</a></li>
+    <li><a class="toc-link" href="#tosa-fft2d">tosa.fft2d</a></li>
+    <li><a class="toc-link" href="#tosa-floor">tosa.floor</a></li>
+    <li><a class="toc-link" href="#tosa-gather">tosa.gather</a></li>
+    <li><a class="toc-link" href="#tosa-greater">tosa.greater</a></li>
+    <li><a class="toc-link" href="#tosa-greater-equal">tosa.greater_equal</a></li>
+    <li><a class="toc-link" href="#tosa-identity">tosa.identity</a></li>
+    <li><a class="toc-link" href="#tosa-intdiv">tosa.intdiv</a></li>
+    <li><a class="toc-link" href="#tosa-log">tosa.log</a></li>
+    <li><a class="toc-link" href="#tosa-log2-ceil-shape">tosa.log2_ceil_shape</a></li>
+    <li><a class="toc-link" href="#tosa-log2-floor-shape">tosa.log2_floor_shape</a></li>
+    <li><a class="toc-link" href="#tosa-logical-and">tosa.logical_and</a></li>
+    <li><a class="toc-link" href="#tosa-logical-left-shift">tosa.logical_left_shift</a></li>
+    <li><a class="toc-link" href="#tosa-logical-not">tosa.logical_not</a></li>
+    <li><a class="toc-link" href="#tosa-logical-or">tosa.logical_or</a></li>
+    <li><a class="toc-link" href="#tosa-logical-right-shift">tosa.logical_right_shift</a></li>
+    <li><a class="toc-link" href="#tosa-logical-xor">tosa.logical_xor</a></li>
+    <li><a class="toc-link" href="#tosa-matmul">tosa.matmul</a></li>
+    <li><a class="toc-link" href="#tosa-matmul-t">tosa.matmul_t</a></li>
+    <li><a class="toc-link" href="#tosa-matmul-t-block-scaled">tosa.matmul_t_block_scaled</a></li>
+    <li><a class="toc-link" href="#tosa-max-pool2d">tosa.max_pool2d</a></li>
+    <li><a class="toc-link" href="#tosa-max-pool2d-adaptive">tosa.max_pool2d_adaptive</a></li>
+    <li><a class="toc-link" href="#tosa-max-shape">tosa.max_shape</a></li>
+    <li><a class="toc-link" href="#tosa-maximum">tosa.maximum</a></li>
+    <li><a class="toc-link" href="#tosa-min-shape">tosa.min_shape</a></li>
+    <li><a class="toc-link" href="#tosa-minimum">tosa.minimum</a></li>
+    <li><a class="toc-link" href="#tosa-mod-shape">tosa.mod_shape</a></li>
+    <li><a class="toc-link" href="#tosa-mul">tosa.mul</a></li>
+    <li><a class="toc-link" href="#tosa-mul-shape">tosa.mul_shape</a></li>
+    <li><a class="toc-link" href="#tosa-negate">tosa.negate</a></li>
+    <li><a class="toc-link" href="#tosa-pad">tosa.pad</a></li>
+    <li><a class="toc-link" href="#tosa-pow">tosa.pow</a></li>
+    <li><a class="toc-link" href="#tosa-reciprocal">tosa.reciprocal</a></li>
+    <li><a class="toc-link" href="#tosa-reduce-all">tosa.reduce_all</a></li>
+    <li><a class="toc-link" href="#tosa-reduce-any">tosa.reduce_any</a></li>
+    <li><a class="toc-link" href="#tosa-reduce-max">tosa.reduce_max</a></li>
+    <li><a class="toc-link" href="#tosa-reduce-min">tosa.reduce_min</a></li>
+    <li><a class="toc-link" href="#tosa-reduce-product">tosa.reduce_product</a></li>
+    <li><a class="toc-link" href="#tosa-reduce-sum">tosa.reduce_sum</a></li>
+    <li><a class="toc-link" href="#tosa-rescale">tosa.rescale</a></li>
+    <li><a class="toc-link" href="#tosa-reshape">tosa.reshape</a></li>
+    <li><a class="toc-link" href="#tosa-reshape-block-scaled">tosa.reshape_block_scaled</a></li>
+    <li><a class="toc-link" href="#tosa-resize">tosa.resize</a></li>
+    <li><a class="toc-link" href="#tosa-reverse">tosa.reverse</a></li>
+    <li><a class="toc-link" href="#tosa-rfft2d">tosa.rfft2d</a></li>
+    <li><a class="toc-link" href="#tosa-row-gather">tosa.row_gather</a></li>
+    <li><a class="toc-link" href="#tosa-row-gather-block-scaled">tosa.row_gather_block_scaled</a></li>
+    <li><a class="toc-link" href="#tosa-rsqrt">tosa.rsqrt</a></li>
+    <li><a class="toc-link" href="#tosa-scatter">tosa.scatter</a></li>
+    <li><a class="toc-link" href="#tosa-select">tosa.select</a></li>
+    <li><a class="toc-link" href="#tosa-sigmoid">tosa.sigmoid</a></li>
+    <li><a class="toc-link" href="#tosa-sin">tosa.sin</a></li>
+    <li><a class="toc-link" href="#tosa-slice">tosa.slice</a></li>
+    <li><a class="toc-link" href="#tosa-slice-shape">tosa.slice_shape</a></li>
+    <li><a class="toc-link" href="#tosa-sub">tosa.sub</a></li>
+    <li><a class="toc-link" href="#tosa-sub-shape">tosa.sub_shape</a></li>
+    <li><a class="toc-link" href="#tosa-table">tosa.table</a></li>
+    <li><a class="toc-link" href="#tosa-tanh">tosa.tanh</a></li>
+    <li><a class="toc-link" href="#tosa-tile">tosa.tile</a></li>
+    <li><a class="toc-link" href="#tosa-transpose">tosa.transpose</a></li>
+    <li><a class="toc-link" href="#tosa-transpose-conv2d">tosa.transpose_conv2d</a></li>
+    <li><a class="toc-link" href="#tosa-variable">tosa.variable</a></li>
+    <li><a class="toc-link" href="#tosa-variable-read">tosa.variable_read</a></li>
+    <li><a class="toc-link" href="#tosa-variable-write">tosa.variable_write</a></li>
+    <li><a class="toc-link" href="#tosa-while-loop">tosa.while_loop</a></li>
+    <li><a class="toc-link" href="#tosa-yield">tosa.yield</a></li>
+  </ul>
+</aside>
+
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

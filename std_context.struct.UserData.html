@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.context.UserData — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_context.html">context</a><span class="crumb-sep">/</span><span class="crumb-current">UserData</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_context.html">← std.context</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>UserData</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Methods</span><span class="nav-group-count">5</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#fn-empty-1901"><span class="nav-link-name">empty</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-with-1902"><span class="nav-link-name">with</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-assumeShareable-1903"><span class="nav-link-name">assumeShareable</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-require-1904"><span class="nav-link-name">require</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-find-1905"><span class="nav-link-name">find</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.context</span><span class="nav-group-count">7</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link is-current" href="std_context.struct.UserData.html"><span class="nav-link-name">UserData</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_context.struct.Context.html"><span class="nav-link-name">Context</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_context.html#fn-usingTemp-1913"><span class="nav-link-name">usingTemp</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_context.html#fn-tempScope-1914"><span class="nav-link-name">tempScope</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_context.html#var-context-1915"><span class="nav-link-name">context</span><span class="nav-link-count">var</span></a></li>
+    <li><a class="nav-link" href="std_context.html#fn-fork-1916"><span class="nav-link-name">fork</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_context.html#fn-currentContext-1917"><span class="nav-link-name">currentContext</span><span class="nav-link-count">fn</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_context.html">std.context</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>UserData</code></h1><a class="src-link" href="src/std_context.html#L75-L81" title="Jump to source (L75)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">UserData</span> :: <span class="tok-kw">struct</span> { <span class="tok-cmt">/* internal */</span> }</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>The program's own values that ride along with the context: a chain of views, newest first, each link a local of the block that added it, so it takes no heap and ends with that block.</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark">info := <span class="tok-type">RequestInfo</span>.{ id = <span class="tok-num">7</span> }
+prev := context.user
+context.user = prev.<span class="tok-kw">with</span>(<a class="tok-type tok-link" href="std_any.struct.AnyView.html">AnyView</a>.of(info))    <span class="tok-cmt">// for the rest of this block, and what it calls</span>
+...
+<span class="tok-kw">if</span> context.user.find(<span class="tok-type">RequestInfo</span>) <span class="tok-kw">is</span> .some(found) { println(found.id) }</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Call <code>with</code> on a local holding the chain (<code>prev</code> above), not on <code>context.user</code> itself: a link points at the one before it, and <code>context.user</code> is the field being assigned.</p>
+<p>Values are found by type, so each library uses its own, and a later one of a type hides an earlier. A link borrows the value and the link before it: keep both in locals that live as long as the context that holds it.</p>
+</div>
+<div class="section-divider" id="methods">Implementations</div>
+<section class="ext-block" id="extend-1900">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">UserData</span></code><a class="anchor-link" href="#extend-1900" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-empty-1901">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>empty</code><a class="anchor-link" href="#fn-empty-1901" aria-label="Link to empty">#</a></h4><a class="src-link" href="src/std_context.html#L102-L104" title="Jump to source (L102)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@contextless</span>
+<span class="tok-attr">@semantics</span>(user_empty)
+<span class="tok-fn">empty</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-type">UserData</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>A chain that holds nothing.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-with-1902">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>with</code><a class="anchor-link" href="#fn-with-1902" aria-label="Link to with">#</a></h4><a class="src-link" href="src/std_context.html#L108-L112" title="Jump to source (L108)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@semantics</span>(user_with)
+<span class="tok-kw">with</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, value: <a class="tok-type tok-link" href="std_any.struct.AnyView.html">AnyView</a>) -&gt; <span class="tok-type">UserData</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>A chain with <code>value</code> in front of this one.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-assumeShareable-1903">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>assumeShareable</code> <span class="badge" data-badge="unsafe">@unsafe</span><a class="anchor-link" href="#fn-assumeShareable-1903" aria-label="Link to assumeShareable">#</a></h4><a class="src-link" href="src/std_context.html#L120-L123" title="Jump to source (L120)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@unsafe</span>
+<span class="tok-attr">@semantics</span>(assume_shareable)
+<span class="tok-fn">assumeShareable</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>This chain, taken to hold nothing another thread may not be given.</p>
+<p>For a chain the compiler cannot follow before a scoped thread that searches it is started.</p>
+<div class="callout callout-safety"><svg class="callout-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4M12 16h.01"/></svg><strong>SAFETY</strong><p>The caller promises it. Breaking it is a data race.</p></div>
+  </div>
+</section>
+<section class="item method-item" id="fn-require-1904">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>require</code><a class="anchor-link" href="#fn-require-1904" aria-label="Link to require">#</a></h4><a class="src-link" href="src/std_context.html#L134-L142" title="Jump to source (L134)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@semantics</span>(user_require)
+<span class="tok-fn">require</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, <span class="tok-type">$T</span>: <span class="tok-kw">type</span>) -&gt; <span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The newest value of type <code>T</code>, which must be there: a compile error unless every path to this call has put one in the chain.</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark">context.user = prev.<span class="tok-kw">with</span>(<a class="tok-type tok-link" href="std_any.struct.AnyView.html">AnyView</a>.of(info))
+id := context.user.require(<span class="tok-type">RequestInfo</span>).id</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+<section class="item method-item" id="fn-find-1905">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>find</code><a class="anchor-link" href="#fn-find-1905" aria-label="Link to find">#</a></h4><a class="src-link" href="src/std_context.html#L150-L175" title="Jump to source (L150)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">find</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, <span class="tok-type">$T</span>: <span class="tok-kw">type</span>) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The newest value of type <code>T</code>, or <code>.none</code>.</p>
+<p>(Never inlined: where the link that holds <code>T</code> is known, the call is replaced by a read of it.)</p>
+<p>A scoped thread inherits the chain. Searching it there for a <code>T</code> that is not <code>Send</code> and <code>Sync</code>, when the chain holds one, is a compile error (<code>regions.md</code>, section 7.0).</p>
+  </div>
+</section>
+</section>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

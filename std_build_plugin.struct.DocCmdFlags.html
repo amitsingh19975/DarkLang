@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.build.plugin.DocCmdFlags — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_build_plugin.html">build.plugin</a><span class="crumb-sep">/</span><span class="crumb-current">DocCmdFlags</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_build_plugin.html">← std.build.plugin</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>DocCmdFlags</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Fields</span><span class="nav-group-count">6</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#field-docOut"><span class="nav-link-name">docOut</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-docFormat"><span class="nav-link-name">docFormat</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-checkDocs"><span class="nav-link-name">checkDocs</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-doctest"><span class="nav-link-name">doctest</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-doctestFilter"><span class="nav-link-name">doctestFilter</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-name"><span class="nav-link-name">name</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.build.plugin</span><span class="nav-group-count">21</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_build_plugin.struct.BuildCmdFlags.html"><span class="nav-link-name">BuildCmdFlags</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_build_plugin.struct.BuildPlugin.html"><span class="nav-link-name">BuildPlugin</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_build_plugin.html#const-build-914"><span class="nav-link-name">build</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_build_plugin.struct.RunCmdFlags.html"><span class="nav-link-name">RunCmdFlags</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_build_plugin.struct.RunPlugin.html"><span class="nav-link-name">RunPlugin</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_build_plugin.html#const-run-922"><span class="nav-link-name">run</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_build_plugin.struct.CheckCmdFlags.html"><span class="nav-link-name">CheckCmdFlags</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_build_plugin.struct.CheckPlugin.html"><span class="nav-link-name">CheckPlugin</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_build_plugin.html#const-check-930"><span class="nav-link-name">check</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_build_plugin.struct.TestCmdFlags.html"><span class="nav-link-name">TestCmdFlags</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_build_plugin.struct.TestPlugin.html"><span class="nav-link-name">TestPlugin</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_build_plugin.html#const-test-938"><span class="nav-link-name">test</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link is-current" href="std_build_plugin.struct.DocCmdFlags.html"><span class="nav-link-name">DocCmdFlags</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_build_plugin.struct.DocPlugin.html"><span class="nav-link-name">DocPlugin</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_build_plugin.html#const-doc-947"><span class="nav-link-name">doc</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_build_plugin.struct.FmtCmdFlags.html"><span class="nav-link-name">FmtCmdFlags</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_build_plugin.struct.FmtPlugin.html"><span class="nav-link-name">FmtPlugin</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_build_plugin.html#const-fmt-955"><span class="nav-link-name">fmt</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_build_plugin.struct.DebugCmdFlags.html"><span class="nav-link-name">DebugCmdFlags</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_build_plugin.struct.DebugPlugin.html"><span class="nav-link-name">DebugPlugin</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_build_plugin.html#const-debug-963"><span class="nav-link-name">debug</span><span class="nav-link-count">const</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_build_plugin.html">std.build.plugin</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>DocCmdFlags</code></h1><a class="src-link" href="src/std_build_plugin.html#L333-L347" title="Jump to source (L333)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">DocCmdFlags</span> :: <span class="tok-kw">struct</span> {
+    docOut: <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>) = .none,
+    docFormat: <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_compiler.enum.DocFormat.html">DocFormat</a>) = .none,
+    checkDocs: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">false</span>,
+    doctest: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">false</span>,
+    doctestFilter: <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>) = .none,
+    #[cli.pos]
+    name: <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>) = .none,
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>CLI options for <code>dark doc</code> (clean doc-only flags, no unrelated compiler/linker flags).</p>
+</div>
+<section id="fields">
+  <h3 class="sub-heading">Fields</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr id="field-docOut"><td class="col-name"><code>docOut</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>)</code></td><td class="col-desc">Output directory for generated documentation (defaults to <code>build/doc</code>).</td></tr>
+    <tr id="field-docFormat"><td class="col-name"><code>docFormat</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_compiler.enum.DocFormat.html">DocFormat</a>)</code></td><td class="col-desc">Documentation output format: <code>html</code>, <code>markdown</code>, or <code>json</code>.</td></tr>
+    <tr id="field-checkDocs"><td class="col-name"><code>checkDocs</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></td><td class="col-desc">Check doc comments and intra-doc links without emitting files.</td></tr>
+    <tr id="field-doctest"><td class="col-name"><code>doctest</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></td><td class="col-desc">Execute fenced <code>dark</code> documentation examples.</td></tr>
+    <tr id="field-doctestFilter"><td class="col-name"><code>doctestFilter</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>)</code></td><td class="col-desc">Only run doctests whose item path contains this substring.</td></tr>
+    <tr id="field-name"><td class="col-name"><code>name</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>)</code></td><td class="col-desc">Target artifact name or <code>.dk</code> file to document.</td></tr>
+  </tbody></table></div>
+</section>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

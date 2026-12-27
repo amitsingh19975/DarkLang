@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.os.raw.linux.EpollEvent — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_os_raw_linux.html">os.raw.linux</a><span class="crumb-sep">/</span><span class="crumb-current">EpollEvent</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_os_raw_linux.html">← std.os.raw.linux</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>EpollEvent</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Fields</span><span class="nav-group-count">3</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#field-events"><span class="nav-link-name">events</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-pad"><span class="nav-link-name">pad</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-data"><span class="nav-link-name">data</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.os.raw.linux</span><span class="nav-group-count">96</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_os_raw_linux.html#fn-open-7792"><span class="nav-link-name">open</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#fn-openat-7793"><span class="nav-link-name">openat</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#fn-fcntl-7794"><span class="nav-link-name">fcntl</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-TIOCGWINSZ-7795"><span class="nav-link-name">TIOCGWINSZ</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-CLOCK_REALTIME-7796"><span class="nav-link-name">CLOCK_REALTIME</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-CLOCK_MONOTONIC-7797"><span class="nav-link-name">CLOCK_MONOTONIC</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#fn-errno-7798"><span class="nav-link-name">errno</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#fn-setErrno-7799"><span class="nav-link-name">setErrno</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-FUTEX_WAIT_PRIVATE-7800"><span class="nav-link-name">FUTEX_WAIT_PRIVATE</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-FUTEX_WAKE_PRIVATE-7801"><span class="nav-link-name">FUTEX_WAKE_PRIVATE</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-SC_NPROCESSORS_ONLN-7802"><span class="nav-link-name">SC_NPROCESSORS_ONLN</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-SYS_FUTEX-7803"><span class="nav-link-name">SYS_FUTEX</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#fn-futexSyscall-7804"><span class="nav-link-name">futexSyscall</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-AT_FDCWD-7805"><span class="nav-link-name">AT_FDCWD</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-O_RDONLY-7806"><span class="nav-link-name">O_RDONLY</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-O_WRONLY-7807"><span class="nav-link-name">O_WRONLY</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-O_RDWR-7808"><span class="nav-link-name">O_RDWR</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-O_CREAT-7809"><span class="nav-link-name">O_CREAT</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-O_EXCL-7810"><span class="nav-link-name">O_EXCL</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-O_NOCTTY-7811"><span class="nav-link-name">O_NOCTTY</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-O_TRUNC-7812"><span class="nav-link-name">O_TRUNC</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-O_APPEND-7813"><span class="nav-link-name">O_APPEND</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-O_NONBLOCK-7814"><span class="nav-link-name">O_NONBLOCK</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-O_DSYNC-7815"><span class="nav-link-name">O_DSYNC</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-O_CLOEXEC-7816"><span class="nav-link-name">O_CLOEXEC</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-O_SYNC-7817"><span class="nav-link-name">O_SYNC</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-F_DUPFD-7818"><span class="nav-link-name">F_DUPFD</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-F_GETFD-7819"><span class="nav-link-name">F_GETFD</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-F_SETFD-7820"><span class="nav-link-name">F_SETFD</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-F_GETFL-7821"><span class="nav-link-name">F_GETFL</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-F_SETFL-7822"><span class="nav-link-name">F_SETFL</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-F_DUPFD_CLOEXEC-7823"><span class="nav-link-name">F_DUPFD_CLOEXEC</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-FD_CLOEXEC-7824"><span class="nav-link-name">FD_CLOEXEC</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-EPERM-7825"><span class="nav-link-name">EPERM</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-ENOENT-7826"><span class="nav-link-name">ENOENT</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-ESRCH-7827"><span class="nav-link-name">ESRCH</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-EINTR-7828"><span class="nav-link-name">EINTR</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-EIO-7829"><span class="nav-link-name">EIO</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-ENXIO-7830"><span class="nav-link-name">ENXIO</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-EBADF-7831"><span class="nav-link-name">EBADF</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-EAGAIN-7832"><span class="nav-link-name">EAGAIN</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-EWOULDBLOCK-7833"><span class="nav-link-name">EWOULDBLOCK</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-ENOMEM-7834"><span class="nav-link-name">ENOMEM</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-EACCES-7835"><span class="nav-link-name">EACCES</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-EFAULT-7836"><span class="nav-link-name">EFAULT</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-EBUSY-7837"><span class="nav-link-name">EBUSY</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-EEXIST-7838"><span class="nav-link-name">EEXIST</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-EXDEV-7839"><span class="nav-link-name">EXDEV</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-ENODEV-7840"><span class="nav-link-name">ENODEV</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-ENOTDIR-7841"><span class="nav-link-name">ENOTDIR</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-EISDIR-7842"><span class="nav-link-name">EISDIR</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-EINVAL-7843"><span class="nav-link-name">EINVAL</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-ENFILE-7844"><span class="nav-link-name">ENFILE</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-EMFILE-7845"><span class="nav-link-name">EMFILE</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-ENOTTY-7846"><span class="nav-link-name">ENOTTY</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-EFBIG-7847"><span class="nav-link-name">EFBIG</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-ENOSPC-7848"><span class="nav-link-name">ENOSPC</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-ESPIPE-7849"><span class="nav-link-name">ESPIPE</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-EROFS-7850"><span class="nav-link-name">EROFS</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-EMLINK-7851"><span class="nav-link-name">EMLINK</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-EPIPE-7852"><span class="nav-link-name">EPIPE</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-ERANGE-7853"><span class="nav-link-name">ERANGE</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-EDEADLK-7854"><span class="nav-link-name">EDEADLK</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-ENAMETOOLONG-7855"><span class="nav-link-name">ENAMETOOLONG</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-ENOSYS-7856"><span class="nav-link-name">ENOSYS</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-ENOTEMPTY-7857"><span class="nav-link-name">ENOTEMPTY</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-ELOOP-7858"><span class="nav-link-name">ELOOP</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-EOPNOTSUPP-7859"><span class="nav-link-name">EOPNOTSUPP</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-ECONNRESET-7860"><span class="nav-link-name">ECONNRESET</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-ETIMEDOUT-7861"><span class="nav-link-name">ETIMEDOUT</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-ECONNREFUSED-7862"><span class="nav-link-name">ECONNREFUSED</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-ECANCELED-7863"><span class="nav-link-name">ECANCELED</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-EINPROGRESS-7864"><span class="nav-link-name">EINPROGRESS</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-SO_ERROR-7865"><span class="nav-link-name">SO_ERROR</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-MSG_DONTWAIT-7866"><span class="nav-link-name">MSG_DONTWAIT</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-EPOLL_CLOEXEC-7867"><span class="nav-link-name">EPOLL_CLOEXEC</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-EPOLL_CTL_ADD-7868"><span class="nav-link-name">EPOLL_CTL_ADD</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-EPOLL_CTL_DEL-7869"><span class="nav-link-name">EPOLL_CTL_DEL</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-EPOLL_CTL_MOD-7870"><span class="nav-link-name">EPOLL_CTL_MOD</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-EPOLLIN-7871"><span class="nav-link-name">EPOLLIN</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-EPOLLOUT-7872"><span class="nav-link-name">EPOLLOUT</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-EPOLLERR-7873"><span class="nav-link-name">EPOLLERR</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-EPOLLHUP-7874"><span class="nav-link-name">EPOLLHUP</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-EPOLLONESHOT-7875"><span class="nav-link-name">EPOLLONESHOT</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#fn-epollCreate1-7876"><span class="nav-link-name">epollCreate1</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#fn-epollCtl-7877"><span class="nav-link-name">epollCtl</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#fn-epollWait-7878"><span class="nav-link-name">epollWait</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#fn-getrandom-7879"><span class="nav-link-name">getrandom</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-MAP_ANON-7880"><span class="nav-link-name">MAP_ANON</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#fn-gettid-7881"><span class="nav-link-name">gettid</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#fn-pthreadSetName-7882"><span class="nav-link-name">pthreadSetName</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#fn-pthreadGetName-7883"><span class="nav-link-name">pthreadGetName</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#fn-errnoPtr-71195"><span class="nav-link-name">errnoPtr</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-O_DIRECTORY-71196"><span class="nav-link-name">O_DIRECTORY</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html#const-O_NOFOLLOW-71197"><span class="nav-link-name">O_NOFOLLOW</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link is-current" href="std_os_raw_linux.struct.EpollEvent.html"><span class="nav-link-name">EpollEvent</span><span class="nav-link-count">struct</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_os_raw_linux.html">std.os.raw.linux</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>EpollEvent</code></h1><a class="src-link" href="src/std_os_raw_linux.html#L291-L298" title="Jump to source (L291)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">EpollEvent</span> :: <span class="tok-kw">struct</span> {
+    events: <span class="tok-type">u32</span>,
+    pad: <span class="tok-type">u32</span>,
+    data: <span class="tok-type">u64</span>,
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>Linux non-<code>x86_64</code> <code>struct epoll_event</code> (16 bytes: <code>events: u32</code>, pad, <code>data: u64</code>).</p>
+</div>
+<section id="fields">
+  <h3 class="sub-heading">Fields</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr id="field-events"><td class="col-name"><code>events</code></td><td class="col-type"><code><span class="tok-type">u32</span></code></td><td class="col-desc">Event bitmask (<code>EPOLLIN</code>, <code>EPOLLOUT</code>, etc.).</td></tr>
+    <tr id="field-pad"><td class="col-name"><code>pad</code></td><td class="col-type"><code><span class="tok-type">u32</span></code></td><td class="col-desc">Alignment padding.</td></tr>
+    <tr id="field-data"><td class="col-name"><code>data</code></td><td class="col-type"><code><span class="tok-type">u64</span></code></td><td class="col-desc">Opaque 64-bit user data.</td></tr>
+  </tbody></table></div>
+</section>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

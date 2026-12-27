@@ -1,0 +1,472 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>vector — IR operations</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-book">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="ops.html">IR operations</a><span class="crumb-sep">/</span><span class="crumb-current">vector</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="nav-group">
+  <div class="nav-group-title"><a href="ir.html">The IR guide</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="ir-getting-started.html"><span class="nav-link-name">Getting started with DIL</span></a></li>
+    <li><a class="nav-link" href="ir-syntax.html"><span class="nav-link-name">The two syntaxes</span></a></li>
+    <li><a class="nav-link" href="ir-values-and-types.html"><span class="nav-link-name">Values and types</span></a></li>
+    <li><a class="nav-link" href="ir-control-flow.html"><span class="nav-link-name">Control flow</span></a></li>
+    <li><a class="nav-link" href="ir-memory.html"><span class="nav-link-name">Memory</span></a></li>
+    <li><a class="nav-link" href="ir-attributes.html"><span class="nav-link-name">Attributes with a meaning</span></a></li>
+    <li><a class="nav-link" href="ir-passes.html"><span class="nav-link-name">Passes and pipelines</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="irref.html">IR reference</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="irref-overview.html"><span class="nav-link-name">DIL language reference</span></a></li>
+    <li><a class="nav-link" href="irref-lexical.html"><span class="nav-link-name">Lexical structure</span></a></li>
+    <li><a class="nav-link" href="irref-types.html"><span class="nav-link-name">Types</span></a></li>
+    <li><a class="nav-link" href="irref-attributes.html"><span class="nav-link-name">Attributes</span></a></li>
+    <li><a class="nav-link" href="irref-aliases.html"><span class="nav-link-name">Aliases</span></a></li>
+    <li><a class="nav-link" href="irref-operations.html"><span class="nav-link-name">Operations</span></a></li>
+    <li><a class="nav-link" href="irref-grammar.html"><span class="nav-link-name">Grammar</span></a></li>
+    <li><a class="nav-link" href="irref-affine.html"><span class="nav-link-name">Affine maps and sets</span></a></li>
+    <li><a class="nav-link" href="irref-panics.html"><span class="nav-link-name">Panics, format strings and capture tables</span></a></li>
+    <li><a class="nav-link" href="irref-generics.html"><span class="nav-link-name">Generics (rewrite)</span></a></li>
+    <li><a class="nav-link" href="irref-asm.html"><span class="nav-link-name">Inline assembly</span></a></li>
+    <li><a class="nav-link" href="irref-gpu.html"><span class="nav-link-name">GPU kernels</span></a></li>
+    <li><a class="nav-link" href="irref-stdlib.html"><span class="nav-link-name">The first dialects: <code>arith</code> and <code>func</code></span></a></li>
+    <li><a class="nav-link" href="irref-verify.html"><span class="nav-link-name">Checking and the standard pipeline</span></a></li>
+    <li><a class="nav-link" href="irref-verification.html"><span class="nav-link-name">Verification (design; phases 0 to 2 built, phase 3 started)</span></a></li>
+    <li><a class="nav-link" href="irref-declarative.html"><span class="nav-link-name">Declarative op descriptions</span></a></li>
+    <li><a class="nav-link" href="irref-dialects.html"><span class="nav-link-name">Writing a dialect</span></a></li>
+    <li><a class="nav-link" href="irref-builder.html"><span class="nav-link-name">The builder</span></a></li>
+    <li><a class="nav-link" href="irref-converter.html"><span class="nav-link-name">From text to IR: the converter</span></a></li>
+    <li><a class="nav-link" href="irref-recovery.html"><span class="nav-link-name">Error recovery</span></a></li>
+    <li><a class="nav-link" href="irref-testing.html"><span class="nav-link-name">Testing</span></a></li>
+    <li><a class="nav-link" href="irref-vm.html"><span class="nav-link-name">The VM</span></a></li>
+    <li><a class="nav-link" href="irref-jit.html"><span class="nav-link-name">The JIT</span></a></li>
+    <li><a class="nav-link" href="irref-differences.html"><span class="nav-link-name">Differences from MLIR, planned work, limits</span></a></li>
+    <li><a class="nav-link" href="irref-leftovers.html"><span class="nav-link-name">Leftovers: known limitations and caveats</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="ops.html">IR operations</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="op-acc.html"><span class="nav-link-name">acc</span></a></li>
+    <li><a class="nav-link" href="op-affine.html"><span class="nav-link-name">affine</span></a></li>
+    <li><a class="nav-link" href="op-amdgpu.html"><span class="nav-link-name">amdgpu</span></a></li>
+    <li><a class="nav-link" href="op-arith.html"><span class="nav-link-name">arith</span></a></li>
+    <li><a class="nav-link" href="op-arm_neon.html"><span class="nav-link-name">arm_neon</span></a></li>
+    <li><a class="nav-link" href="op-arm_sme.html"><span class="nav-link-name">arm_sme</span></a></li>
+    <li><a class="nav-link" href="op-arm_sve.html"><span class="nav-link-name">arm_sve</span></a></li>
+    <li><a class="nav-link" href="op-array.html"><span class="nav-link-name">array</span></a></li>
+    <li><a class="nav-link" href="op-asm.html"><span class="nav-link-name">asm</span></a></li>
+    <li><a class="nav-link" href="op-async.html"><span class="nav-link-name">async</span></a></li>
+    <li><a class="nav-link" href="op-bufferization.html"><span class="nav-link-name">bufferization</span></a></li>
+    <li><a class="nav-link" href="op-builtin.html"><span class="nav-link-name">builtin</span></a></li>
+    <li><a class="nav-link" href="op-cf.html"><span class="nav-link-name">cf</span></a></li>
+    <li><a class="nav-link" href="op-complex.html"><span class="nav-link-name">complex</span></a></li>
+    <li><a class="nav-link" href="op-contract.html"><span class="nav-link-name">contract</span></a></li>
+    <li><a class="nav-link" href="op-coro.html"><span class="nav-link-name">coro</span></a></li>
+    <li><a class="nav-link" href="op-dyn.html"><span class="nav-link-name">dyn</span></a></li>
+    <li><a class="nav-link" href="op-emitc.html"><span class="nav-link-name">emitc</span></a></li>
+    <li><a class="nav-link" href="op-func.html"><span class="nav-link-name">func</span></a></li>
+    <li><a class="nav-link" href="op-gen.html"><span class="nav-link-name">gen</span></a></li>
+    <li><a class="nav-link" href="op-gpu.html"><span class="nav-link-name">gpu</span></a></li>
+    <li><a class="nav-link" href="op-index.html"><span class="nav-link-name">index</span></a></li>
+    <li><a class="nav-link" href="op-irdl.html"><span class="nav-link-name">irdl</span></a></li>
+    <li><a class="nav-link" href="op-layout.html"><span class="nav-link-name">layout</span></a></li>
+    <li><a class="nav-link" href="op-linalg.html"><span class="nav-link-name">linalg</span></a></li>
+    <li><a class="nav-link" href="op-llvm.html"><span class="nav-link-name">llvm</span></a></li>
+    <li><a class="nav-link" href="op-math.html"><span class="nav-link-name">math</span></a></li>
+    <li><a class="nav-link" href="op-memref.html"><span class="nav-link-name">memref</span></a></li>
+    <li><a class="nav-link" href="op-mpi.html"><span class="nav-link-name">mpi</span></a></li>
+    <li><a class="nav-link" href="op-nvgpu.html"><span class="nav-link-name">nvgpu</span></a></li>
+    <li><a class="nav-link" href="op-nvvm.html"><span class="nav-link-name">nvvm</span></a></li>
+    <li><a class="nav-link" href="op-omp.html"><span class="nav-link-name">omp</span></a></li>
+    <li><a class="nav-link" href="op-pdl.html"><span class="nav-link-name">pdl</span></a></li>
+    <li><a class="nav-link" href="op-pdl_interp.html"><span class="nav-link-name">pdl_interp</span></a></li>
+    <li><a class="nav-link" href="op-quant.html"><span class="nav-link-name">quant</span></a></li>
+    <li><a class="nav-link" href="op-rewrite.html"><span class="nav-link-name">rewrite</span></a></li>
+    <li><a class="nav-link" href="op-rocdl.html"><span class="nav-link-name">rocdl</span></a></li>
+    <li><a class="nav-link" href="op-scf.html"><span class="nav-link-name">scf</span></a></li>
+    <li><a class="nav-link" href="op-shape.html"><span class="nav-link-name">shape</span></a></li>
+    <li><a class="nav-link" href="op-shard.html"><span class="nav-link-name">shard</span></a></li>
+    <li><a class="nav-link" href="op-smt.html"><span class="nav-link-name">smt</span></a></li>
+    <li><a class="nav-link" href="op-sparse_tensor.html"><span class="nav-link-name">sparse_tensor</span></a></li>
+    <li><a class="nav-link" href="op-spirv.html"><span class="nav-link-name">spirv</span></a></li>
+    <li><a class="nav-link" href="op-struct.html"><span class="nav-link-name">struct</span></a></li>
+    <li><a class="nav-link" href="op-target.html"><span class="nav-link-name">target</span></a></li>
+    <li><a class="nav-link" href="op-tensor.html"><span class="nav-link-name">tensor</span></a></li>
+    <li><a class="nav-link" href="op-tosa.html"><span class="nav-link-name">tosa</span></a></li>
+    <li><a class="nav-link" href="op-transform.html"><span class="nav-link-name">transform</span></a></li>
+    <li><a class="nav-link" href="op-type.html"><span class="nav-link-name">type</span></a></li>
+    <li><a class="nav-link" href="op-ub.html"><span class="nav-link-name">ub</span></a></li>
+    <li><a class="nav-link" href="op-vcix.html"><span class="nav-link-name">vcix</span></a></li>
+    <li><a class="nav-link is-active" href="op-vector.html"><span class="nav-link-name">vector</span></a></li>
+    <li><a class="nav-link" href="op-wasmssa.html"><span class="nav-link-name">wasmssa</span></a></li>
+    <li><a class="nav-link" href="op-x86.html"><span class="nav-link-name">x86</span></a></li>
+    <li><a class="nav-link" href="op-xegpu.html"><span class="nav-link-name">xegpu</span></a></li>
+    <li><a class="nav-link" href="op-xevm.html"><span class="nav-link-name">xevm</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="book.html">The language →</a></div>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">IR operations</div>
+<h1>vector</h1>
+<p>Fixed-size vectors of scalars, the values that become SIMD registers: build them, move elements, load, store and reduce.</p>
+<p>44 operations.</p>
+<h2 class="book-heading" id="vector-bitcast">vector.bitcast</h2>
+<p>The same bits read as another element type.</p>
+<p>Example:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%f = <span class="tok-kw">vector.bitcast</span> %ints : <span class="tok-type">vector</span>&lt;<span class="tok-num">4xi32</span>&gt; to <span class="tok-type">vector</span>&lt;<span class="tok-num">4xf32</span>&gt;</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: pure.</p>
+<h2 class="book-heading" id="vector-broadcast">vector.broadcast</h2>
+<p>Repeats a value or a smaller vector to fill a larger one.</p>
+<p>Custom syntax:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-kw">vector.broadcast</span> $source attr-dict : type($source) to type($result)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Example:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%r = <span class="tok-kw">vector.broadcast</span> %v : <span class="tok-type">f32</span> to <span class="tok-type">vector</span>&lt;<span class="tok-num">4xf32</span>&gt;</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: pure.</p>
+<h2 class="book-heading" id="vector-compressstore">vector.compressstore</h2>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%results = <span class="tok-str">&quot;vector.compressstore&quot;</span>(%operands) &lt;{properties}&gt; ({regions}) {attributes} : (types) -&gt; (types)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="vector-constant-mask">vector.constant_mask</h2>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%results = <span class="tok-str">&quot;vector.constant_mask&quot;</span>(%operands) &lt;{properties}&gt; ({regions}) {attributes} : (types) -&gt; (types)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: pure.</p>
+<h2 class="book-heading" id="vector-contract">vector.contract</h2>
+<p>The general matrix-style product: the indexing maps say which dimensions multiply and which add up.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%results = <span class="tok-str">&quot;vector.contract&quot;</span>(%operands) &lt;{properties}&gt; ({regions}) {attributes} : (types) -&gt; (types)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: pure.</p>
+<h2 class="book-heading" id="vector-create-mask">vector.create_mask</h2>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%results = <span class="tok-str">&quot;vector.create_mask&quot;</span>(%operands) &lt;{properties}&gt; ({regions}) {attributes} : (types) -&gt; (types)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: pure.</p>
+<h2 class="book-heading" id="vector-deinterleave">vector.deinterleave</h2>
+<p>Custom syntax:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-kw">vector.deinterleave</span> $source attr-dict : type($source) -&gt; type($res1)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: pure.</p>
+<h2 class="book-heading" id="vector-expandload">vector.expandload</h2>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%results = <span class="tok-str">&quot;vector.expandload&quot;</span>(%operands) &lt;{properties}&gt; ({regions}) {attributes} : (types) -&gt; (types)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: reads memory.</p>
+<h2 class="book-heading" id="vector-extract">vector.extract</h2>
+<p>Takes one element, or one row, out of a vector.</p>
+<p>Example:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%x = <span class="tok-kw">vector.extract</span> %a[<span class="tok-num">1</span>] : <span class="tok-type">f32</span> from <span class="tok-type">vector</span>&lt;<span class="tok-num">4xf32</span>&gt;</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: pure.</p>
+<h2 class="book-heading" id="vector-extract-strided-slice">vector.extract_strided_slice</h2>
+<p>Custom syntax:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-kw">vector.extract_strided_slice</span> $source attr-dict : type($source) to type($result)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: pure.</p>
+<h2 class="book-heading" id="vector-extractelement">vector.extractelement</h2>
+<p>Takes the lane at a position that is only known at run time.</p>
+<p>Custom syntax:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-kw">vector.extractelement</span> $<span class="tok-type">vector</span>[$position] attr-dict : type($<span class="tok-type">vector</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Example:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%x = <span class="tok-kw">vector.extractelement</span> %a[%i] : <span class="tok-type">vector</span>&lt;<span class="tok-num">4xf32</span>&gt;</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: pure.</p>
+<h2 class="book-heading" id="vector-flat-transpose">vector.flat_transpose</h2>
+<p>Custom syntax:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-kw">vector.flat_transpose</span> $matrix attr-dict : type($matrix) -&gt; type($result)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: pure.</p>
+<h2 class="book-heading" id="vector-fma">vector.fma</h2>
+<p>Fused multiply and add, lane by lane: <code>a * b + c</code> with one rounding.</p>
+<p>Custom syntax:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-kw">vector.fma</span> $operands attr-dict : type($operands)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Example:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%r = <span class="tok-kw">vector.fma</span> %a, %b, %c : <span class="tok-type">vector</span>&lt;<span class="tok-num">4xf32</span>&gt;</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: pure.</p>
+<h2 class="book-heading" id="vector-from-elements">vector.from_elements</h2>
+<p>Custom syntax:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-kw">vector.from_elements</span> $elements attr-dict : type($result)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: pure.</p>
+<h2 class="book-heading" id="vector-gather">vector.gather</h2>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%results = <span class="tok-str">&quot;vector.gather&quot;</span>(%operands) &lt;{properties}&gt; ({regions}) {attributes} : (types) -&gt; (types)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: reads memory.</p>
+<h2 class="book-heading" id="vector-insert">vector.insert</h2>
+<p>A copy of the vector with one element replaced.</p>
+<p>Example:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%r = <span class="tok-kw">vector.insert</span> %v, %a [<span class="tok-num">1</span>] : <span class="tok-type">f32</span> into <span class="tok-type">vector</span>&lt;<span class="tok-num">4xf32</span>&gt;</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: pure.</p>
+<h2 class="book-heading" id="vector-insert-strided-slice">vector.insert_strided_slice</h2>
+<p>Custom syntax:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-kw">vector.insert_strided_slice</span> $source, $dest attr-dict : type($source) into type($dest)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: pure.</p>
+<h2 class="book-heading" id="vector-insertelement">vector.insertelement</h2>
+<p>Replaces the lane at a position that is only known at run time.</p>
+<p>Custom syntax:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-kw">vector.insertelement</span> $source, $dest[$position] attr-dict : type($dest)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Example:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%r = <span class="tok-kw">vector.insertelement</span> %v, %a[%i] : <span class="tok-type">vector</span>&lt;<span class="tok-num">4xf32</span>&gt;</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: pure.</p>
+<h2 class="book-heading" id="vector-interleave">vector.interleave</h2>
+<p>Custom syntax:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-kw">vector.interleave</span> $operands attr-dict : type($operands) -&gt; type($result)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: pure.</p>
+<h2 class="book-heading" id="vector-load">vector.load</h2>
+<p>Reads consecutive elements of a buffer into a vector.</p>
+<p>Example:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%r = <span class="tok-kw">vector.load</span> %m[%i] : <span class="tok-type">memref</span>&lt;?xf32&gt;, <span class="tok-type">vector</span>&lt;<span class="tok-num">4xf32</span>&gt;</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: reads memory.</p>
+<h2 class="book-heading" id="vector-mask">vector.mask</h2>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%results = <span class="tok-str">&quot;vector.mask&quot;</span>(%operands) &lt;{properties}&gt; ({regions}) {attributes} : (types) -&gt; (types)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="vector-maskedload">vector.maskedload</h2>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%results = <span class="tok-str">&quot;vector.maskedload&quot;</span>(%operands) &lt;{properties}&gt; ({regions}) {attributes} : (types) -&gt; (types)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: reads memory.</p>
+<h2 class="book-heading" id="vector-maskedstore">vector.maskedstore</h2>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%results = <span class="tok-str">&quot;vector.maskedstore&quot;</span>(%operands) &lt;{properties}&gt; ({regions}) {attributes} : (types) -&gt; (types)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="vector-matrix-multiply">vector.matrix_multiply</h2>
+<p>Custom syntax:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-kw">vector.matrix_multiply</span> $lhs, $rhs attr-dict : ( type($lhs) , type($rhs) ) -&gt; type($result)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: pure.</p>
+<h2 class="book-heading" id="vector-multi-reduction">vector.multi_reduction</h2>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%results = <span class="tok-str">&quot;vector.multi_reduction&quot;</span>(%operands) &lt;{properties}&gt; ({regions}) {attributes} : (types) -&gt; (types)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: pure.</p>
+<h2 class="book-heading" id="vector-outerproduct">vector.outerproduct</h2>
+<p>Every element of one vector times every element of another, giving a matrix.</p>
+<p>Example:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%r = <span class="tok-kw">vector.outerproduct</span> %a, %b : <span class="tok-type">vector</span>&lt;<span class="tok-num">4xf32</span>&gt;, <span class="tok-type">vector</span>&lt;<span class="tok-num">4xf32</span>&gt;</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: pure.</p>
+<h2 class="book-heading" id="vector-print">vector.print</h2>
+<p>Prints the value, for debugging.</p>
+<p>Example:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-kw">vector.print</span> %a : <span class="tok-type">vector</span>&lt;<span class="tok-num">4xf32</span>&gt;</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="vector-reduction">vector.reduction</h2>
+<p>Combines all lanes into one value: <code>add</code>, <code>mul</code>, a minimum, a maximum and so on.</p>
+<p>Custom syntax:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-kw">vector.reduction</span> &lt;kind&gt;, %vec : <span class="tok-type">vector</span>&lt;NxT&gt; into T</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Example:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%sum = <span class="tok-kw">vector.reduction</span> &lt;add&gt;, %a : <span class="tok-type">vector</span>&lt;<span class="tok-num">4xf32</span>&gt; into <span class="tok-type">f32</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: pure.</p>
+<h2 class="book-heading" id="vector-reshape">vector.reshape</h2>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%results = <span class="tok-str">&quot;vector.reshape&quot;</span>(%operands) &lt;{properties}&gt; ({regions}) {attributes} : (types) -&gt; (types)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: pure.</p>
+<h2 class="book-heading" id="vector-scan">vector.scan</h2>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%results = <span class="tok-str">&quot;vector.scan&quot;</span>(%operands) &lt;{properties}&gt; ({regions}) {attributes} : (types) -&gt; (types)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: pure.</p>
+<h2 class="book-heading" id="vector-scatter">vector.scatter</h2>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%results = <span class="tok-str">&quot;vector.scatter&quot;</span>(%operands) &lt;{properties}&gt; ({regions}) {attributes} : (types) -&gt; (types)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="vector-shape-cast">vector.shape_cast</h2>
+<p>The same elements in another shape.</p>
+<p>Example:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%flat = <span class="tok-kw">vector.shape_cast</span> %mat : <span class="tok-type">vector</span>&lt;<span class="tok-num">2x3xf32</span>&gt; to <span class="tok-type">vector</span>&lt;<span class="tok-num">6xf32</span>&gt;</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: pure.</p>
+<h2 class="book-heading" id="vector-shuffle">vector.shuffle</h2>
+<p>Picks lanes, in any order, from two vectors.</p>
+<p>Example:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%r = <span class="tok-kw">vector.shuffle</span> %a, %b [<span class="tok-num">0</span>, <span class="tok-num">4</span>, <span class="tok-num">3</span>, <span class="tok-num">7</span>] : <span class="tok-type">vector</span>&lt;<span class="tok-num">4xf32</span>&gt;, <span class="tok-type">vector</span>&lt;<span class="tok-num">4xf32</span>&gt;</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: pure.</p>
+<h2 class="book-heading" id="vector-splat">vector.splat</h2>
+<p>A vector with every lane equal to one value.</p>
+<p>Custom syntax:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-kw">vector.splat</span> $input attr-dict : type($result)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Example:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%r = <span class="tok-kw">vector.splat</span> %v : <span class="tok-type">vector</span>&lt;<span class="tok-num">4xf32</span>&gt;</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: pure.</p>
+<h2 class="book-heading" id="vector-step">vector.step</h2>
+<p>Custom syntax:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-kw">vector.step</span> attr-dict : type($result)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: pure.</p>
+<h2 class="book-heading" id="vector-store">vector.store</h2>
+<p>Writes a vector into consecutive elements of a buffer.</p>
+<p>Example:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-kw">vector.store</span> %a, %m[%i] : <span class="tok-type">memref</span>&lt;?xf32&gt;, <span class="tok-type">vector</span>&lt;<span class="tok-num">4xf32</span>&gt;</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="vector-swizzle">vector.swizzle</h2>
+<p>Picks lanes by positions that are computed at run time.</p>
+<p>Custom syntax:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-kw">vector.swizzle</span> %table, %indices : <span class="tok-type">vector</span>&lt;NxT&gt;</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Example:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%r = <span class="tok-kw">vector.swizzle</span> %table, %picks : <span class="tok-type">vector</span>&lt;<span class="tok-num">16xi8</span>&gt;</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: pure.</p>
+<h2 class="book-heading" id="vector-to-elements">vector.to_elements</h2>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%results = <span class="tok-str">&quot;vector.to_elements&quot;</span>(%operands) &lt;{properties}&gt; ({regions}) {attributes} : (types) -&gt; (types)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: pure.</p>
+<h2 class="book-heading" id="vector-transfer-read">vector.transfer_read</h2>
+<p>A load that may run past the end of the buffer: the lanes outside get the padding value.</p>
+<p>Example:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%r = <span class="tok-kw">vector.transfer_read</span> %m[%i], %v : <span class="tok-type">memref</span>&lt;?xf32&gt;, <span class="tok-type">vector</span>&lt;<span class="tok-num">4xf32</span>&gt;</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: reads memory.</p>
+<h2 class="book-heading" id="vector-transfer-write">vector.transfer_write</h2>
+<p>The matching store: lanes outside the buffer are not written.</p>
+<p>Example:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-kw">vector.transfer_write</span> %a, %m[%i] : <span class="tok-type">vector</span>&lt;<span class="tok-num">4xf32</span>&gt;, <span class="tok-type">memref</span>&lt;?xf32&gt;</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="vector-transpose">vector.transpose</h2>
+<p>Reorders the dimensions.</p>
+<p>Example:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%r = <span class="tok-kw">vector.transpose</span> %mat, [<span class="tok-num">1</span>, <span class="tok-num">0</span>] : <span class="tok-type">vector</span>&lt;<span class="tok-num">2x3xf32</span>&gt; to <span class="tok-type">vector</span>&lt;<span class="tok-num">3x2xf32</span>&gt;</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: pure.</p>
+<h2 class="book-heading" id="vector-type-cast">vector.type_cast</h2>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%results = <span class="tok-str">&quot;vector.type_cast&quot;</span>(%operands) &lt;{properties}&gt; ({regions}) {attributes} : (types) -&gt; (types)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: pure.</p>
+<h2 class="book-heading" id="vector-vscale">vector.vscale</h2>
+<p>Custom syntax:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-kw">vector.vscale</span> attr-dict</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: pure.</p>
+<h2 class="book-heading" id="vector-yield">vector.yield</h2>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%results = <span class="tok-str">&quot;vector.yield&quot;</span>(%operands) &lt;{properties}&gt; ({regions}) {attributes} : (types) -&gt; (types)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: terminator.</p>
+
+      </article>
+      <nav class="prev-next" aria-label="Chapter pagination">
+  <a class="pager-card" href="op-vcix.html"><span class="pager-dir">← Previous</span><span class="pager-label">vcix</span></a>
+  <a class="pager-card is-next" href="op-wasmssa.html"><span class="pager-dir">Next →</span><span class="pager-label">wasmssa</span></a>
+</nav>
+
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    <aside class="toc" aria-label="On this page">
+  <div class="toc-title">On this page</div>
+  <ul class="toc-list">
+    <li><a class="toc-link" href="#vector-bitcast">vector.bitcast</a></li>
+    <li><a class="toc-link" href="#vector-broadcast">vector.broadcast</a></li>
+    <li><a class="toc-link" href="#vector-compressstore">vector.compressstore</a></li>
+    <li><a class="toc-link" href="#vector-constant-mask">vector.constant_mask</a></li>
+    <li><a class="toc-link" href="#vector-contract">vector.contract</a></li>
+    <li><a class="toc-link" href="#vector-create-mask">vector.create_mask</a></li>
+    <li><a class="toc-link" href="#vector-deinterleave">vector.deinterleave</a></li>
+    <li><a class="toc-link" href="#vector-expandload">vector.expandload</a></li>
+    <li><a class="toc-link" href="#vector-extract">vector.extract</a></li>
+    <li><a class="toc-link" href="#vector-extract-strided-slice">vector.extract_strided_slice</a></li>
+    <li><a class="toc-link" href="#vector-extractelement">vector.extractelement</a></li>
+    <li><a class="toc-link" href="#vector-flat-transpose">vector.flat_transpose</a></li>
+    <li><a class="toc-link" href="#vector-fma">vector.fma</a></li>
+    <li><a class="toc-link" href="#vector-from-elements">vector.from_elements</a></li>
+    <li><a class="toc-link" href="#vector-gather">vector.gather</a></li>
+    <li><a class="toc-link" href="#vector-insert">vector.insert</a></li>
+    <li><a class="toc-link" href="#vector-insert-strided-slice">vector.insert_strided_slice</a></li>
+    <li><a class="toc-link" href="#vector-insertelement">vector.insertelement</a></li>
+    <li><a class="toc-link" href="#vector-interleave">vector.interleave</a></li>
+    <li><a class="toc-link" href="#vector-load">vector.load</a></li>
+    <li><a class="toc-link" href="#vector-mask">vector.mask</a></li>
+    <li><a class="toc-link" href="#vector-maskedload">vector.maskedload</a></li>
+    <li><a class="toc-link" href="#vector-maskedstore">vector.maskedstore</a></li>
+    <li><a class="toc-link" href="#vector-matrix-multiply">vector.matrix_multiply</a></li>
+    <li><a class="toc-link" href="#vector-multi-reduction">vector.multi_reduction</a></li>
+    <li><a class="toc-link" href="#vector-outerproduct">vector.outerproduct</a></li>
+    <li><a class="toc-link" href="#vector-print">vector.print</a></li>
+    <li><a class="toc-link" href="#vector-reduction">vector.reduction</a></li>
+    <li><a class="toc-link" href="#vector-reshape">vector.reshape</a></li>
+    <li><a class="toc-link" href="#vector-scan">vector.scan</a></li>
+    <li><a class="toc-link" href="#vector-scatter">vector.scatter</a></li>
+    <li><a class="toc-link" href="#vector-shape-cast">vector.shape_cast</a></li>
+    <li><a class="toc-link" href="#vector-shuffle">vector.shuffle</a></li>
+    <li><a class="toc-link" href="#vector-splat">vector.splat</a></li>
+    <li><a class="toc-link" href="#vector-step">vector.step</a></li>
+    <li><a class="toc-link" href="#vector-store">vector.store</a></li>
+    <li><a class="toc-link" href="#vector-swizzle">vector.swizzle</a></li>
+    <li><a class="toc-link" href="#vector-to-elements">vector.to_elements</a></li>
+    <li><a class="toc-link" href="#vector-transfer-read">vector.transfer_read</a></li>
+    <li><a class="toc-link" href="#vector-transfer-write">vector.transfer_write</a></li>
+    <li><a class="toc-link" href="#vector-transpose">vector.transpose</a></li>
+    <li><a class="toc-link" href="#vector-type-cast">vector.type_cast</a></li>
+    <li><a class="toc-link" href="#vector-vscale">vector.vscale</a></li>
+    <li><a class="toc-link" href="#vector-yield">vector.yield</a></li>
+  </ul>
+</aside>
+
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

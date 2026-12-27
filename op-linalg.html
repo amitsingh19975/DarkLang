@@ -1,0 +1,707 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>linalg — IR operations</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-book">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="ops.html">IR operations</a><span class="crumb-sep">/</span><span class="crumb-current">linalg</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="nav-group">
+  <div class="nav-group-title"><a href="ir.html">The IR guide</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="ir-getting-started.html"><span class="nav-link-name">Getting started with DIL</span></a></li>
+    <li><a class="nav-link" href="ir-syntax.html"><span class="nav-link-name">The two syntaxes</span></a></li>
+    <li><a class="nav-link" href="ir-values-and-types.html"><span class="nav-link-name">Values and types</span></a></li>
+    <li><a class="nav-link" href="ir-control-flow.html"><span class="nav-link-name">Control flow</span></a></li>
+    <li><a class="nav-link" href="ir-memory.html"><span class="nav-link-name">Memory</span></a></li>
+    <li><a class="nav-link" href="ir-attributes.html"><span class="nav-link-name">Attributes with a meaning</span></a></li>
+    <li><a class="nav-link" href="ir-passes.html"><span class="nav-link-name">Passes and pipelines</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="irref.html">IR reference</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="irref-overview.html"><span class="nav-link-name">DIL language reference</span></a></li>
+    <li><a class="nav-link" href="irref-lexical.html"><span class="nav-link-name">Lexical structure</span></a></li>
+    <li><a class="nav-link" href="irref-types.html"><span class="nav-link-name">Types</span></a></li>
+    <li><a class="nav-link" href="irref-attributes.html"><span class="nav-link-name">Attributes</span></a></li>
+    <li><a class="nav-link" href="irref-aliases.html"><span class="nav-link-name">Aliases</span></a></li>
+    <li><a class="nav-link" href="irref-operations.html"><span class="nav-link-name">Operations</span></a></li>
+    <li><a class="nav-link" href="irref-grammar.html"><span class="nav-link-name">Grammar</span></a></li>
+    <li><a class="nav-link" href="irref-affine.html"><span class="nav-link-name">Affine maps and sets</span></a></li>
+    <li><a class="nav-link" href="irref-panics.html"><span class="nav-link-name">Panics, format strings and capture tables</span></a></li>
+    <li><a class="nav-link" href="irref-generics.html"><span class="nav-link-name">Generics (rewrite)</span></a></li>
+    <li><a class="nav-link" href="irref-asm.html"><span class="nav-link-name">Inline assembly</span></a></li>
+    <li><a class="nav-link" href="irref-gpu.html"><span class="nav-link-name">GPU kernels</span></a></li>
+    <li><a class="nav-link" href="irref-stdlib.html"><span class="nav-link-name">The first dialects: <code>arith</code> and <code>func</code></span></a></li>
+    <li><a class="nav-link" href="irref-verify.html"><span class="nav-link-name">Checking and the standard pipeline</span></a></li>
+    <li><a class="nav-link" href="irref-verification.html"><span class="nav-link-name">Verification (design; phases 0 to 2 built, phase 3 started)</span></a></li>
+    <li><a class="nav-link" href="irref-declarative.html"><span class="nav-link-name">Declarative op descriptions</span></a></li>
+    <li><a class="nav-link" href="irref-dialects.html"><span class="nav-link-name">Writing a dialect</span></a></li>
+    <li><a class="nav-link" href="irref-builder.html"><span class="nav-link-name">The builder</span></a></li>
+    <li><a class="nav-link" href="irref-converter.html"><span class="nav-link-name">From text to IR: the converter</span></a></li>
+    <li><a class="nav-link" href="irref-recovery.html"><span class="nav-link-name">Error recovery</span></a></li>
+    <li><a class="nav-link" href="irref-testing.html"><span class="nav-link-name">Testing</span></a></li>
+    <li><a class="nav-link" href="irref-vm.html"><span class="nav-link-name">The VM</span></a></li>
+    <li><a class="nav-link" href="irref-jit.html"><span class="nav-link-name">The JIT</span></a></li>
+    <li><a class="nav-link" href="irref-differences.html"><span class="nav-link-name">Differences from MLIR, planned work, limits</span></a></li>
+    <li><a class="nav-link" href="irref-leftovers.html"><span class="nav-link-name">Leftovers: known limitations and caveats</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="ops.html">IR operations</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="op-acc.html"><span class="nav-link-name">acc</span></a></li>
+    <li><a class="nav-link" href="op-affine.html"><span class="nav-link-name">affine</span></a></li>
+    <li><a class="nav-link" href="op-amdgpu.html"><span class="nav-link-name">amdgpu</span></a></li>
+    <li><a class="nav-link" href="op-arith.html"><span class="nav-link-name">arith</span></a></li>
+    <li><a class="nav-link" href="op-arm_neon.html"><span class="nav-link-name">arm_neon</span></a></li>
+    <li><a class="nav-link" href="op-arm_sme.html"><span class="nav-link-name">arm_sme</span></a></li>
+    <li><a class="nav-link" href="op-arm_sve.html"><span class="nav-link-name">arm_sve</span></a></li>
+    <li><a class="nav-link" href="op-array.html"><span class="nav-link-name">array</span></a></li>
+    <li><a class="nav-link" href="op-asm.html"><span class="nav-link-name">asm</span></a></li>
+    <li><a class="nav-link" href="op-async.html"><span class="nav-link-name">async</span></a></li>
+    <li><a class="nav-link" href="op-bufferization.html"><span class="nav-link-name">bufferization</span></a></li>
+    <li><a class="nav-link" href="op-builtin.html"><span class="nav-link-name">builtin</span></a></li>
+    <li><a class="nav-link" href="op-cf.html"><span class="nav-link-name">cf</span></a></li>
+    <li><a class="nav-link" href="op-complex.html"><span class="nav-link-name">complex</span></a></li>
+    <li><a class="nav-link" href="op-contract.html"><span class="nav-link-name">contract</span></a></li>
+    <li><a class="nav-link" href="op-coro.html"><span class="nav-link-name">coro</span></a></li>
+    <li><a class="nav-link" href="op-dyn.html"><span class="nav-link-name">dyn</span></a></li>
+    <li><a class="nav-link" href="op-emitc.html"><span class="nav-link-name">emitc</span></a></li>
+    <li><a class="nav-link" href="op-func.html"><span class="nav-link-name">func</span></a></li>
+    <li><a class="nav-link" href="op-gen.html"><span class="nav-link-name">gen</span></a></li>
+    <li><a class="nav-link" href="op-gpu.html"><span class="nav-link-name">gpu</span></a></li>
+    <li><a class="nav-link" href="op-index.html"><span class="nav-link-name">index</span></a></li>
+    <li><a class="nav-link" href="op-irdl.html"><span class="nav-link-name">irdl</span></a></li>
+    <li><a class="nav-link" href="op-layout.html"><span class="nav-link-name">layout</span></a></li>
+    <li><a class="nav-link is-active" href="op-linalg.html"><span class="nav-link-name">linalg</span></a></li>
+    <li><a class="nav-link" href="op-llvm.html"><span class="nav-link-name">llvm</span></a></li>
+    <li><a class="nav-link" href="op-math.html"><span class="nav-link-name">math</span></a></li>
+    <li><a class="nav-link" href="op-memref.html"><span class="nav-link-name">memref</span></a></li>
+    <li><a class="nav-link" href="op-mpi.html"><span class="nav-link-name">mpi</span></a></li>
+    <li><a class="nav-link" href="op-nvgpu.html"><span class="nav-link-name">nvgpu</span></a></li>
+    <li><a class="nav-link" href="op-nvvm.html"><span class="nav-link-name">nvvm</span></a></li>
+    <li><a class="nav-link" href="op-omp.html"><span class="nav-link-name">omp</span></a></li>
+    <li><a class="nav-link" href="op-pdl.html"><span class="nav-link-name">pdl</span></a></li>
+    <li><a class="nav-link" href="op-pdl_interp.html"><span class="nav-link-name">pdl_interp</span></a></li>
+    <li><a class="nav-link" href="op-quant.html"><span class="nav-link-name">quant</span></a></li>
+    <li><a class="nav-link" href="op-rewrite.html"><span class="nav-link-name">rewrite</span></a></li>
+    <li><a class="nav-link" href="op-rocdl.html"><span class="nav-link-name">rocdl</span></a></li>
+    <li><a class="nav-link" href="op-scf.html"><span class="nav-link-name">scf</span></a></li>
+    <li><a class="nav-link" href="op-shape.html"><span class="nav-link-name">shape</span></a></li>
+    <li><a class="nav-link" href="op-shard.html"><span class="nav-link-name">shard</span></a></li>
+    <li><a class="nav-link" href="op-smt.html"><span class="nav-link-name">smt</span></a></li>
+    <li><a class="nav-link" href="op-sparse_tensor.html"><span class="nav-link-name">sparse_tensor</span></a></li>
+    <li><a class="nav-link" href="op-spirv.html"><span class="nav-link-name">spirv</span></a></li>
+    <li><a class="nav-link" href="op-struct.html"><span class="nav-link-name">struct</span></a></li>
+    <li><a class="nav-link" href="op-target.html"><span class="nav-link-name">target</span></a></li>
+    <li><a class="nav-link" href="op-tensor.html"><span class="nav-link-name">tensor</span></a></li>
+    <li><a class="nav-link" href="op-tosa.html"><span class="nav-link-name">tosa</span></a></li>
+    <li><a class="nav-link" href="op-transform.html"><span class="nav-link-name">transform</span></a></li>
+    <li><a class="nav-link" href="op-type.html"><span class="nav-link-name">type</span></a></li>
+    <li><a class="nav-link" href="op-ub.html"><span class="nav-link-name">ub</span></a></li>
+    <li><a class="nav-link" href="op-vcix.html"><span class="nav-link-name">vcix</span></a></li>
+    <li><a class="nav-link" href="op-vector.html"><span class="nav-link-name">vector</span></a></li>
+    <li><a class="nav-link" href="op-wasmssa.html"><span class="nav-link-name">wasmssa</span></a></li>
+    <li><a class="nav-link" href="op-x86.html"><span class="nav-link-name">x86</span></a></li>
+    <li><a class="nav-link" href="op-xegpu.html"><span class="nav-link-name">xegpu</span></a></li>
+    <li><a class="nav-link" href="op-xevm.html"><span class="nav-link-name">xevm</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="book.html">The language →</a></div>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">IR operations</div>
+<h1>linalg</h1>
+<p>Linear algebra on whole buffers: fill, copy, matrix multiplication, convolution and pooling, mirrored from MLIR's <code>linalg</code>. They are lowered to loops.</p>
+<p>78 operations.</p>
+<h2 class="book-heading" id="linalg-batch-matmul">linalg.batch_matmul</h2>
+<p>Batched 3D matrix multiplication <code>C[b] += A[b] * B[b]</code>.</p>
+<p>Operands: <code>inputs*,outputs*</code></p>
+<p>Results: <code>result_tensors*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result_tensors* = <span class="tok-str">&quot;linalg.batch_matmul&quot;</span>(%inputs*, %outputs*) : (type-of-inputs*, type-of-outputs*) -&gt; (type-of-result_tensors*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="linalg-batch-matvec">linalg.batch_matvec</h2>
+<p>Operands: <code>inputs*,outputs*</code></p>
+<p>Results: <code>result_tensors*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result_tensors* = <span class="tok-str">&quot;linalg.batch_matvec&quot;</span>(%inputs*, %outputs*) : (type-of-inputs*, type-of-outputs*) -&gt; (type-of-result_tensors*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="linalg-batch-mmt4d">linalg.batch_mmt4d</h2>
+<p>Operands: <code>inputs*,outputs*</code></p>
+<p>Results: <code>result_tensors*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result_tensors* = <span class="tok-str">&quot;linalg.batch_mmt4d&quot;</span>(%inputs*, %outputs*) : (type-of-inputs*, type-of-outputs*) -&gt; (type-of-result_tensors*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="linalg-batch-reduce-matmul">linalg.batch_reduce_matmul</h2>
+<p>Operands: <code>inputs*,outputs*</code></p>
+<p>Results: <code>result_tensors*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result_tensors* = <span class="tok-str">&quot;linalg.batch_reduce_matmul&quot;</span>(%inputs*, %outputs*) : (type-of-inputs*, type-of-outputs*) -&gt; (type-of-result_tensors*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="linalg-batch-vecmat">linalg.batch_vecmat</h2>
+<p>Operands: <code>inputs*,outputs*</code></p>
+<p>Results: <code>result_tensors*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result_tensors* = <span class="tok-str">&quot;linalg.batch_vecmat&quot;</span>(%inputs*, %outputs*) : (type-of-inputs*, type-of-outputs*) -&gt; (type-of-result_tensors*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="linalg-broadcast">linalg.broadcast</h2>
+<p>Broadcasts <code>ins(...)</code> into <code>outs(...)</code> along <code>dimensions = [...]</code>.</p>
+<p>Operands: <code>input,init</code></p>
+<p>Results: <code>result*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result* = <span class="tok-str">&quot;linalg.broadcast&quot;</span>(%input, %init) : (type-of-input, type-of-init) -&gt; (type-of-result*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="linalg-contract">linalg.contract</h2>
+<p>Operands: <code>inputs*,outputs*</code></p>
+<p>Results: <code>result_tensors*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result_tensors* = <span class="tok-str">&quot;linalg.contract&quot;</span>(%inputs*, %outputs*) : (type-of-inputs*, type-of-outputs*) -&gt; (type-of-result_tensors*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="linalg-conv-1d">linalg.conv_1d</h2>
+<p>Operands: <code>inputs*,outputs*</code></p>
+<p>Results: <code>result_tensors*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result_tensors* = <span class="tok-str">&quot;linalg.conv_1d&quot;</span>(%inputs*, %outputs*) : (type-of-inputs*, type-of-outputs*) -&gt; (type-of-result_tensors*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="linalg-conv-1d-ncw-fcw">linalg.conv_1d_ncw_fcw</h2>
+<p>Operands: <code>inputs*,outputs*</code></p>
+<p>Results: <code>result_tensors*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result_tensors* = <span class="tok-str">&quot;linalg.conv_1d_ncw_fcw&quot;</span>(%inputs*, %outputs*) : (type-of-inputs*, type-of-outputs*) -&gt; (type-of-result_tensors*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="linalg-conv-1d-nwc-wcf">linalg.conv_1d_nwc_wcf</h2>
+<p>Operands: <code>inputs*,outputs*</code></p>
+<p>Results: <code>result_tensors*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result_tensors* = <span class="tok-str">&quot;linalg.conv_1d_nwc_wcf&quot;</span>(%inputs*, %outputs*) : (type-of-inputs*, type-of-outputs*) -&gt; (type-of-result_tensors*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="linalg-conv-2d">linalg.conv_2d</h2>
+<p>Operands: <code>inputs*,outputs*</code></p>
+<p>Results: <code>result_tensors*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result_tensors* = <span class="tok-str">&quot;linalg.conv_2d&quot;</span>(%inputs*, %outputs*) : (type-of-inputs*, type-of-outputs*) -&gt; (type-of-result_tensors*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="linalg-conv-2d-nchw-fchw">linalg.conv_2d_nchw_fchw</h2>
+<p>Operands: <code>inputs*,outputs*</code></p>
+<p>Results: <code>result_tensors*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result_tensors* = <span class="tok-str">&quot;linalg.conv_2d_nchw_fchw&quot;</span>(%inputs*, %outputs*) : (type-of-inputs*, type-of-outputs*) -&gt; (type-of-result_tensors*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="linalg-conv-2d-nchw-fchw-q">linalg.conv_2d_nchw_fchw_q</h2>
+<p>Operands: <code>inputs*,outputs*</code></p>
+<p>Results: <code>result_tensors*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result_tensors* = <span class="tok-str">&quot;linalg.conv_2d_nchw_fchw_q&quot;</span>(%inputs*, %outputs*) : (type-of-inputs*, type-of-outputs*) -&gt; (type-of-result_tensors*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="linalg-conv-2d-ngchw-fgchw">linalg.conv_2d_ngchw_fgchw</h2>
+<p>Operands: <code>inputs*,outputs*</code></p>
+<p>Results: <code>result_tensors*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result_tensors* = <span class="tok-str">&quot;linalg.conv_2d_ngchw_fgchw&quot;</span>(%inputs*, %outputs*) : (type-of-inputs*, type-of-outputs*) -&gt; (type-of-result_tensors*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="linalg-conv-2d-ngchw-gfchw">linalg.conv_2d_ngchw_gfchw</h2>
+<p>Operands: <code>inputs*,outputs*</code></p>
+<p>Results: <code>result_tensors*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result_tensors* = <span class="tok-str">&quot;linalg.conv_2d_ngchw_gfchw&quot;</span>(%inputs*, %outputs*) : (type-of-inputs*, type-of-outputs*) -&gt; (type-of-result_tensors*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="linalg-conv-2d-ngchw-gfchw-q">linalg.conv_2d_ngchw_gfchw_q</h2>
+<p>Operands: <code>inputs*,outputs*</code></p>
+<p>Results: <code>result_tensors*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result_tensors* = <span class="tok-str">&quot;linalg.conv_2d_ngchw_gfchw_q&quot;</span>(%inputs*, %outputs*) : (type-of-inputs*, type-of-outputs*) -&gt; (type-of-result_tensors*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="linalg-conv-2d-nhwc-fhwc">linalg.conv_2d_nhwc_fhwc</h2>
+<p>Operands: <code>inputs*,outputs*</code></p>
+<p>Results: <code>result_tensors*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result_tensors* = <span class="tok-str">&quot;linalg.conv_2d_nhwc_fhwc&quot;</span>(%inputs*, %outputs*) : (type-of-inputs*, type-of-outputs*) -&gt; (type-of-result_tensors*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="linalg-conv-2d-nhwc-fhwc-q">linalg.conv_2d_nhwc_fhwc_q</h2>
+<p>Operands: <code>inputs*,outputs*</code></p>
+<p>Results: <code>result_tensors*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result_tensors* = <span class="tok-str">&quot;linalg.conv_2d_nhwc_fhwc_q&quot;</span>(%inputs*, %outputs*) : (type-of-inputs*, type-of-outputs*) -&gt; (type-of-result_tensors*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="linalg-conv-2d-nhwc-hwcf">linalg.conv_2d_nhwc_hwcf</h2>
+<p>Operands: <code>inputs*,outputs*</code></p>
+<p>Results: <code>result_tensors*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result_tensors* = <span class="tok-str">&quot;linalg.conv_2d_nhwc_hwcf&quot;</span>(%inputs*, %outputs*) : (type-of-inputs*, type-of-outputs*) -&gt; (type-of-result_tensors*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="linalg-conv-2d-nhwc-hwcf-q">linalg.conv_2d_nhwc_hwcf_q</h2>
+<p>Operands: <code>inputs*,outputs*</code></p>
+<p>Results: <code>result_tensors*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result_tensors* = <span class="tok-str">&quot;linalg.conv_2d_nhwc_hwcf_q&quot;</span>(%inputs*, %outputs*) : (type-of-inputs*, type-of-outputs*) -&gt; (type-of-result_tensors*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="linalg-conv-2d-nhwgc-gfhwc">linalg.conv_2d_nhwgc_gfhwc</h2>
+<p>Operands: <code>inputs*,outputs*</code></p>
+<p>Results: <code>result_tensors*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result_tensors* = <span class="tok-str">&quot;linalg.conv_2d_nhwgc_gfhwc&quot;</span>(%inputs*, %outputs*) : (type-of-inputs*, type-of-outputs*) -&gt; (type-of-result_tensors*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="linalg-conv-2d-nhwgc-gfhwc-q">linalg.conv_2d_nhwgc_gfhwc_q</h2>
+<p>Operands: <code>inputs*,outputs*</code></p>
+<p>Results: <code>result_tensors*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result_tensors* = <span class="tok-str">&quot;linalg.conv_2d_nhwgc_gfhwc_q&quot;</span>(%inputs*, %outputs*) : (type-of-inputs*, type-of-outputs*) -&gt; (type-of-result_tensors*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="linalg-conv-3d">linalg.conv_3d</h2>
+<p>Operands: <code>inputs*,outputs*</code></p>
+<p>Results: <code>result_tensors*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result_tensors* = <span class="tok-str">&quot;linalg.conv_3d&quot;</span>(%inputs*, %outputs*) : (type-of-inputs*, type-of-outputs*) -&gt; (type-of-result_tensors*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="linalg-conv-3d-ncdhw-fcdhw">linalg.conv_3d_ncdhw_fcdhw</h2>
+<p>Operands: <code>inputs*,outputs*</code></p>
+<p>Results: <code>result_tensors*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result_tensors* = <span class="tok-str">&quot;linalg.conv_3d_ncdhw_fcdhw&quot;</span>(%inputs*, %outputs*) : (type-of-inputs*, type-of-outputs*) -&gt; (type-of-result_tensors*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="linalg-conv-3d-ndhwc-dhwcf">linalg.conv_3d_ndhwc_dhwcf</h2>
+<p>Operands: <code>inputs*,outputs*</code></p>
+<p>Results: <code>result_tensors*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result_tensors* = <span class="tok-str">&quot;linalg.conv_3d_ndhwc_dhwcf&quot;</span>(%inputs*, %outputs*) : (type-of-inputs*, type-of-outputs*) -&gt; (type-of-result_tensors*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="linalg-conv-3d-ndhwc-dhwcf-q">linalg.conv_3d_ndhwc_dhwcf_q</h2>
+<p>Operands: <code>inputs*,outputs*</code></p>
+<p>Results: <code>result_tensors*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result_tensors* = <span class="tok-str">&quot;linalg.conv_3d_ndhwc_dhwcf_q&quot;</span>(%inputs*, %outputs*) : (type-of-inputs*, type-of-outputs*) -&gt; (type-of-result_tensors*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="linalg-copy">linalg.copy</h2>
+<p>Elementwise copies <code>ins(...)</code> into <code>outs(...)</code>.</p>
+<p>Operands: <code>inputs*,outputs*</code></p>
+<p>Results: <code>result_tensors*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result_tensors* = <span class="tok-str">&quot;linalg.copy&quot;</span>(%inputs*, %outputs*) : (type-of-inputs*, type-of-outputs*) -&gt; (type-of-result_tensors*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="linalg-depthwise-conv-1d-ncw-cw">linalg.depthwise_conv_1d_ncw_cw</h2>
+<p>Operands: <code>inputs*,outputs*</code></p>
+<p>Results: <code>result_tensors*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result_tensors* = <span class="tok-str">&quot;linalg.depthwise_conv_1d_ncw_cw&quot;</span>(%inputs*, %outputs*) : (type-of-inputs*, type-of-outputs*) -&gt; (type-of-result_tensors*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="linalg-depthwise-conv-1d-nwc-wc">linalg.depthwise_conv_1d_nwc_wc</h2>
+<p>Operands: <code>inputs*,outputs*</code></p>
+<p>Results: <code>result_tensors*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result_tensors* = <span class="tok-str">&quot;linalg.depthwise_conv_1d_nwc_wc&quot;</span>(%inputs*, %outputs*) : (type-of-inputs*, type-of-outputs*) -&gt; (type-of-result_tensors*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="linalg-depthwise-conv-1d-nwc-wcm">linalg.depthwise_conv_1d_nwc_wcm</h2>
+<p>Operands: <code>inputs*,outputs*</code></p>
+<p>Results: <code>result_tensors*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result_tensors* = <span class="tok-str">&quot;linalg.depthwise_conv_1d_nwc_wcm&quot;</span>(%inputs*, %outputs*) : (type-of-inputs*, type-of-outputs*) -&gt; (type-of-result_tensors*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="linalg-depthwise-conv-2d-nchw-chw">linalg.depthwise_conv_2d_nchw_chw</h2>
+<p>Operands: <code>inputs*,outputs*</code></p>
+<p>Results: <code>result_tensors*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result_tensors* = <span class="tok-str">&quot;linalg.depthwise_conv_2d_nchw_chw&quot;</span>(%inputs*, %outputs*) : (type-of-inputs*, type-of-outputs*) -&gt; (type-of-result_tensors*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="linalg-depthwise-conv-2d-nhwc-hwc">linalg.depthwise_conv_2d_nhwc_hwc</h2>
+<p>Operands: <code>inputs*,outputs*</code></p>
+<p>Results: <code>result_tensors*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result_tensors* = <span class="tok-str">&quot;linalg.depthwise_conv_2d_nhwc_hwc&quot;</span>(%inputs*, %outputs*) : (type-of-inputs*, type-of-outputs*) -&gt; (type-of-result_tensors*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="linalg-depthwise-conv-2d-nhwc-hwc-q">linalg.depthwise_conv_2d_nhwc_hwc_q</h2>
+<p>Operands: <code>inputs*,outputs*</code></p>
+<p>Results: <code>result_tensors*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result_tensors* = <span class="tok-str">&quot;linalg.depthwise_conv_2d_nhwc_hwc_q&quot;</span>(%inputs*, %outputs*) : (type-of-inputs*, type-of-outputs*) -&gt; (type-of-result_tensors*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="linalg-depthwise-conv-2d-nhwc-hwcm">linalg.depthwise_conv_2d_nhwc_hwcm</h2>
+<p>Operands: <code>inputs*,outputs*</code></p>
+<p>Results: <code>result_tensors*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result_tensors* = <span class="tok-str">&quot;linalg.depthwise_conv_2d_nhwc_hwcm&quot;</span>(%inputs*, %outputs*) : (type-of-inputs*, type-of-outputs*) -&gt; (type-of-result_tensors*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="linalg-depthwise-conv-2d-nhwc-hwcm-q">linalg.depthwise_conv_2d_nhwc_hwcm_q</h2>
+<p>Operands: <code>inputs*,outputs*</code></p>
+<p>Results: <code>result_tensors*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result_tensors* = <span class="tok-str">&quot;linalg.depthwise_conv_2d_nhwc_hwcm_q&quot;</span>(%inputs*, %outputs*) : (type-of-inputs*, type-of-outputs*) -&gt; (type-of-result_tensors*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="linalg-depthwise-conv-3d-ncdhw-cdhw">linalg.depthwise_conv_3d_ncdhw_cdhw</h2>
+<p>Operands: <code>inputs*,outputs*</code></p>
+<p>Results: <code>result_tensors*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result_tensors* = <span class="tok-str">&quot;linalg.depthwise_conv_3d_ncdhw_cdhw&quot;</span>(%inputs*, %outputs*) : (type-of-inputs*, type-of-outputs*) -&gt; (type-of-result_tensors*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="linalg-depthwise-conv-3d-ndhwc-dhwc">linalg.depthwise_conv_3d_ndhwc_dhwc</h2>
+<p>Operands: <code>inputs*,outputs*</code></p>
+<p>Results: <code>result_tensors*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result_tensors* = <span class="tok-str">&quot;linalg.depthwise_conv_3d_ndhwc_dhwc&quot;</span>(%inputs*, %outputs*) : (type-of-inputs*, type-of-outputs*) -&gt; (type-of-result_tensors*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="linalg-depthwise-conv-3d-ndhwc-dhwcm">linalg.depthwise_conv_3d_ndhwc_dhwcm</h2>
+<p>Operands: <code>inputs*,outputs*</code></p>
+<p>Results: <code>result_tensors*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result_tensors* = <span class="tok-str">&quot;linalg.depthwise_conv_3d_ndhwc_dhwcm&quot;</span>(%inputs*, %outputs*) : (type-of-inputs*, type-of-outputs*) -&gt; (type-of-result_tensors*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="linalg-dot">linalg.dot</h2>
+<p>Inner product of two 1D buffers/tensors into a rank-0 accumulator.</p>
+<p>Operands: <code>inputs*,outputs*</code></p>
+<p>Results: <code>result_tensors*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result_tensors* = <span class="tok-str">&quot;linalg.dot&quot;</span>(%inputs*, %outputs*) : (type-of-inputs*, type-of-outputs*) -&gt; (type-of-result_tensors*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="linalg-elementwise">linalg.elementwise</h2>
+<p>Elementwise operation specified by <code>kind = #linalg.elementwise_kind&lt;...&gt;</code>.</p>
+<p>Operands: <code>inputs*,outputs*</code></p>
+<p>Results: <code>result_tensors*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result_tensors* = <span class="tok-str">&quot;linalg.elementwise&quot;</span>(%inputs*, %outputs*) : (type-of-inputs*, type-of-outputs*) -&gt; (type-of-result_tensors*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="linalg-fill">linalg.fill</h2>
+<p>Fills destination buffer/tensor <code>outs(...)</code> with scalar <code>ins(...)</code>.</p>
+<p>Operands: <code>inputs*,outputs*</code></p>
+<p>Results: <code>result_tensors*</code></p>
+<p>Custom syntax:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-kw">linalg.fill</span> ins(%val : T) outs(%dst : <span class="tok-type">memref</span>/<span class="tok-type">tensor</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="linalg-fill-rng-2d">linalg.fill_rng_2d</h2>
+<p>Operands: <code>inputs*,outputs*</code></p>
+<p>Results: <code>result_tensors*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result_tensors* = <span class="tok-str">&quot;linalg.fill_rng_2d&quot;</span>(%inputs*, %outputs*) : (type-of-inputs*, type-of-outputs*) -&gt; (type-of-result_tensors*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="linalg-generic">linalg.generic</h2>
+<p>Generic structured op defined by <code>indexing_maps</code>, <code>iterator_types</code>, and a body region.</p>
+<p>Operands: <code>inputs*,outputs*</code></p>
+<p>Results: <code>result_tensors*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result_tensors* = <span class="tok-str">&quot;linalg.generic&quot;</span>(%inputs*, %outputs*) : (type-of-inputs*, type-of-outputs*) -&gt; (type-of-result_tensors*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="linalg-index">linalg.index</h2>
+<p>Returns the current iteration index along dimension <code>dim</code> inside a <code>linalg</code> body.</p>
+<p>Results: <code>result</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result = <span class="tok-str">&quot;linalg.index&quot;</span>() : () -&gt; (type-of-result)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="linalg-map">linalg.map</h2>
+<p>Applies a body region elementwise to <code>ins(...)</code>, writing <code>outs(...)</code>.</p>
+<p>Operands: <code>inputs*,init</code></p>
+<p>Results: <code>result*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result* = <span class="tok-str">&quot;linalg.map&quot;</span>(%inputs*, %init) : (type-of-inputs*, type-of-init) -&gt; (type-of-result*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="linalg-matmul">linalg.matmul</h2>
+<p>2D matrix multiplication <code>C += A * B</code> (<code>ins(%a, %b) outs(%c)</code>).</p>
+<p>Operands: <code>inputs*,outputs*</code></p>
+<p>Results: <code>result_tensors*</code></p>
+<p>Custom syntax:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-kw">linalg.matmul</span> ins(%a, %b : ...) outs(%c : ...)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="linalg-matvec">linalg.matvec</h2>
+<p>Matrix-vector product <code>y += A * x</code>.</p>
+<p>Operands: <code>inputs*,outputs*</code></p>
+<p>Results: <code>result_tensors*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result_tensors* = <span class="tok-str">&quot;linalg.matvec&quot;</span>(%inputs*, %outputs*) : (type-of-inputs*, type-of-outputs*) -&gt; (type-of-result_tensors*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="linalg-mmt4d">linalg.mmt4d</h2>
+<p>Operands: <code>inputs*,outputs*</code></p>
+<p>Results: <code>result_tensors*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result_tensors* = <span class="tok-str">&quot;linalg.mmt4d&quot;</span>(%inputs*, %outputs*) : (type-of-inputs*, type-of-outputs*) -&gt; (type-of-result_tensors*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="linalg-pack">linalg.pack</h2>
+<p>Operands: <code>source,dest,padding_value,inner_tiles*</code></p>
+<p>Results: <code>result</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result = <span class="tok-str">&quot;linalg.pack&quot;</span>(%source, %dest, %padding_value, %inner_tiles*) : (type-of-source, type-of-dest, type-of-padding_value, type-of-inner_tiles*) -&gt; (type-of-result)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="linalg-pooling-nchw-max">linalg.pooling_nchw_max</h2>
+<p>Operands: <code>inputs*,outputs*</code></p>
+<p>Results: <code>result_tensors*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result_tensors* = <span class="tok-str">&quot;linalg.pooling_nchw_max&quot;</span>(%inputs*, %outputs*) : (type-of-inputs*, type-of-outputs*) -&gt; (type-of-result_tensors*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="linalg-pooling-nchw-sum">linalg.pooling_nchw_sum</h2>
+<p>Operands: <code>inputs*,outputs*</code></p>
+<p>Results: <code>result_tensors*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result_tensors* = <span class="tok-str">&quot;linalg.pooling_nchw_sum&quot;</span>(%inputs*, %outputs*) : (type-of-inputs*, type-of-outputs*) -&gt; (type-of-result_tensors*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="linalg-pooling-ncw-max">linalg.pooling_ncw_max</h2>
+<p>Operands: <code>inputs*,outputs*</code></p>
+<p>Results: <code>result_tensors*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result_tensors* = <span class="tok-str">&quot;linalg.pooling_ncw_max&quot;</span>(%inputs*, %outputs*) : (type-of-inputs*, type-of-outputs*) -&gt; (type-of-result_tensors*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="linalg-pooling-ncw-sum">linalg.pooling_ncw_sum</h2>
+<p>Operands: <code>inputs*,outputs*</code></p>
+<p>Results: <code>result_tensors*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result_tensors* = <span class="tok-str">&quot;linalg.pooling_ncw_sum&quot;</span>(%inputs*, %outputs*) : (type-of-inputs*, type-of-outputs*) -&gt; (type-of-result_tensors*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="linalg-pooling-ndhwc-max">linalg.pooling_ndhwc_max</h2>
+<p>Operands: <code>inputs*,outputs*</code></p>
+<p>Results: <code>result_tensors*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result_tensors* = <span class="tok-str">&quot;linalg.pooling_ndhwc_max&quot;</span>(%inputs*, %outputs*) : (type-of-inputs*, type-of-outputs*) -&gt; (type-of-result_tensors*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="linalg-pooling-ndhwc-min">linalg.pooling_ndhwc_min</h2>
+<p>Operands: <code>inputs*,outputs*</code></p>
+<p>Results: <code>result_tensors*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result_tensors* = <span class="tok-str">&quot;linalg.pooling_ndhwc_min&quot;</span>(%inputs*, %outputs*) : (type-of-inputs*, type-of-outputs*) -&gt; (type-of-result_tensors*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="linalg-pooling-ndhwc-sum">linalg.pooling_ndhwc_sum</h2>
+<p>Operands: <code>inputs*,outputs*</code></p>
+<p>Results: <code>result_tensors*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result_tensors* = <span class="tok-str">&quot;linalg.pooling_ndhwc_sum&quot;</span>(%inputs*, %outputs*) : (type-of-inputs*, type-of-outputs*) -&gt; (type-of-result_tensors*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="linalg-pooling-nhwc-max">linalg.pooling_nhwc_max</h2>
+<p>Operands: <code>inputs*,outputs*</code></p>
+<p>Results: <code>result_tensors*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result_tensors* = <span class="tok-str">&quot;linalg.pooling_nhwc_max&quot;</span>(%inputs*, %outputs*) : (type-of-inputs*, type-of-outputs*) -&gt; (type-of-result_tensors*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="linalg-pooling-nhwc-max-unsigned">linalg.pooling_nhwc_max_unsigned</h2>
+<p>Operands: <code>inputs*,outputs*</code></p>
+<p>Results: <code>result_tensors*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result_tensors* = <span class="tok-str">&quot;linalg.pooling_nhwc_max_unsigned&quot;</span>(%inputs*, %outputs*) : (type-of-inputs*, type-of-outputs*) -&gt; (type-of-result_tensors*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="linalg-pooling-nhwc-min">linalg.pooling_nhwc_min</h2>
+<p>Operands: <code>inputs*,outputs*</code></p>
+<p>Results: <code>result_tensors*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result_tensors* = <span class="tok-str">&quot;linalg.pooling_nhwc_min&quot;</span>(%inputs*, %outputs*) : (type-of-inputs*, type-of-outputs*) -&gt; (type-of-result_tensors*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="linalg-pooling-nhwc-min-unsigned">linalg.pooling_nhwc_min_unsigned</h2>
+<p>Operands: <code>inputs*,outputs*</code></p>
+<p>Results: <code>result_tensors*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result_tensors* = <span class="tok-str">&quot;linalg.pooling_nhwc_min_unsigned&quot;</span>(%inputs*, %outputs*) : (type-of-inputs*, type-of-outputs*) -&gt; (type-of-result_tensors*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="linalg-pooling-nhwc-sum">linalg.pooling_nhwc_sum</h2>
+<p>Operands: <code>inputs*,outputs*</code></p>
+<p>Results: <code>result_tensors*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result_tensors* = <span class="tok-str">&quot;linalg.pooling_nhwc_sum&quot;</span>(%inputs*, %outputs*) : (type-of-inputs*, type-of-outputs*) -&gt; (type-of-result_tensors*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="linalg-pooling-nwc-max">linalg.pooling_nwc_max</h2>
+<p>Operands: <code>inputs*,outputs*</code></p>
+<p>Results: <code>result_tensors*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result_tensors* = <span class="tok-str">&quot;linalg.pooling_nwc_max&quot;</span>(%inputs*, %outputs*) : (type-of-inputs*, type-of-outputs*) -&gt; (type-of-result_tensors*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="linalg-pooling-nwc-max-unsigned">linalg.pooling_nwc_max_unsigned</h2>
+<p>Operands: <code>inputs*,outputs*</code></p>
+<p>Results: <code>result_tensors*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result_tensors* = <span class="tok-str">&quot;linalg.pooling_nwc_max_unsigned&quot;</span>(%inputs*, %outputs*) : (type-of-inputs*, type-of-outputs*) -&gt; (type-of-result_tensors*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="linalg-pooling-nwc-min">linalg.pooling_nwc_min</h2>
+<p>Operands: <code>inputs*,outputs*</code></p>
+<p>Results: <code>result_tensors*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result_tensors* = <span class="tok-str">&quot;linalg.pooling_nwc_min&quot;</span>(%inputs*, %outputs*) : (type-of-inputs*, type-of-outputs*) -&gt; (type-of-result_tensors*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="linalg-pooling-nwc-min-unsigned">linalg.pooling_nwc_min_unsigned</h2>
+<p>Operands: <code>inputs*,outputs*</code></p>
+<p>Results: <code>result_tensors*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result_tensors* = <span class="tok-str">&quot;linalg.pooling_nwc_min_unsigned&quot;</span>(%inputs*, %outputs*) : (type-of-inputs*, type-of-outputs*) -&gt; (type-of-result_tensors*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="linalg-pooling-nwc-sum">linalg.pooling_nwc_sum</h2>
+<p>Operands: <code>inputs*,outputs*</code></p>
+<p>Results: <code>result_tensors*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result_tensors* = <span class="tok-str">&quot;linalg.pooling_nwc_sum&quot;</span>(%inputs*, %outputs*) : (type-of-inputs*, type-of-outputs*) -&gt; (type-of-result_tensors*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="linalg-quantized-batch-matmul">linalg.quantized_batch_matmul</h2>
+<p>Operands: <code>inputs*,outputs*</code></p>
+<p>Results: <code>result_tensors*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result_tensors* = <span class="tok-str">&quot;linalg.quantized_batch_matmul&quot;</span>(%inputs*, %outputs*) : (type-of-inputs*, type-of-outputs*) -&gt; (type-of-result_tensors*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="linalg-quantized-matmul">linalg.quantized_matmul</h2>
+<p>Operands: <code>inputs*,outputs*</code></p>
+<p>Results: <code>result_tensors*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result_tensors* = <span class="tok-str">&quot;linalg.quantized_matmul&quot;</span>(%inputs*, %outputs*) : (type-of-inputs*, type-of-outputs*) -&gt; (type-of-result_tensors*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="linalg-reduce">linalg.reduce</h2>
+<p>Reduces <code>ins(...)</code> along <code>dimensions = [...]</code> using a body region.</p>
+<p>Operands: <code>inputs*,inits*</code></p>
+<p>Results: <code>_unnamed_*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%_unnamed_* = <span class="tok-str">&quot;linalg.reduce&quot;</span>(%inputs*, %inits*) : (type-of-inputs*, type-of-inits*) -&gt; (type-of-_unnamed_*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="linalg-scaled-contract">linalg.scaled_contract</h2>
+<p>Operands: <code>inputs*,outputs*</code></p>
+<p>Results: <code>result_tensors*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result_tensors* = <span class="tok-str">&quot;linalg.scaled_contract&quot;</span>(%inputs*, %outputs*) : (type-of-inputs*, type-of-outputs*) -&gt; (type-of-result_tensors*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="linalg-softmax">linalg.softmax</h2>
+<p>Operands: <code>input,output</code></p>
+<p>Results: <code>result*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result* = <span class="tok-str">&quot;linalg.softmax&quot;</span>(%input, %output) : (type-of-input, type-of-output) -&gt; (type-of-result*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="linalg-transpose">linalg.transpose</h2>
+<p>Transposes <code>ins(...)</code> into <code>outs(...)</code> using <code>permutation = [...]</code>.</p>
+<p>Operands: <code>input,init</code></p>
+<p>Results: <code>result*</code></p>
+<p>Custom syntax:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-kw">linalg.transpose</span> ins(%a : ...) outs(%b : ...) permutation = [...]</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="linalg-unpack">linalg.unpack</h2>
+<p>Operands: <code>source,dest,inner_tiles*</code></p>
+<p>Results: <code>result</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result = <span class="tok-str">&quot;linalg.unpack&quot;</span>(%source, %dest, %inner_tiles*) : (type-of-source, type-of-dest, type-of-inner_tiles*) -&gt; (type-of-result)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="linalg-vecmat">linalg.vecmat</h2>
+<p>Vector-matrix product <code>y += x * A</code>.</p>
+<p>Operands: <code>inputs*,outputs*</code></p>
+<p>Results: <code>result_tensors*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result_tensors* = <span class="tok-str">&quot;linalg.vecmat&quot;</span>(%inputs*, %outputs*) : (type-of-inputs*, type-of-outputs*) -&gt; (type-of-result_tensors*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="linalg-winograd-filter-transform">linalg.winograd_filter_transform</h2>
+<p>Operands: <code>filter,output</code></p>
+<p>Results: <code>result</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result = <span class="tok-str">&quot;linalg.winograd_filter_transform&quot;</span>(%filter, %output) : (type-of-filter, type-of-output) -&gt; (type-of-result)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="linalg-winograd-input-transform">linalg.winograd_input_transform</h2>
+<p>Operands: <code>input,output</code></p>
+<p>Results: <code>result</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result = <span class="tok-str">&quot;linalg.winograd_input_transform&quot;</span>(%input, %output) : (type-of-input, type-of-output) -&gt; (type-of-result)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="linalg-winograd-output-transform">linalg.winograd_output_transform</h2>
+<p>Operands: <code>value,output</code></p>
+<p>Results: <code>result</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result = <span class="tok-str">&quot;linalg.winograd_output_transform&quot;</span>(%value, %output) : (type-of-value, type-of-output) -&gt; (type-of-result)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="linalg-yield">linalg.yield</h2>
+<p>Yields scalar element results from a <code>linalg</code> body region.</p>
+<p>Operands: <code>values*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;linalg.yield&quot;</span>(%values*) : (type-of-values*) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: terminator.</p>
+
+      </article>
+      <nav class="prev-next" aria-label="Chapter pagination">
+  <a class="pager-card" href="op-layout.html"><span class="pager-dir">← Previous</span><span class="pager-label">layout</span></a>
+  <a class="pager-card is-next" href="op-llvm.html"><span class="pager-dir">Next →</span><span class="pager-label">llvm</span></a>
+</nav>
+
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    <aside class="toc" aria-label="On this page">
+  <div class="toc-title">On this page</div>
+  <ul class="toc-list">
+    <li><a class="toc-link" href="#linalg-batch-matmul">linalg.batch_matmul</a></li>
+    <li><a class="toc-link" href="#linalg-batch-matvec">linalg.batch_matvec</a></li>
+    <li><a class="toc-link" href="#linalg-batch-mmt4d">linalg.batch_mmt4d</a></li>
+    <li><a class="toc-link" href="#linalg-batch-reduce-matmul">linalg.batch_reduce_matmul</a></li>
+    <li><a class="toc-link" href="#linalg-batch-vecmat">linalg.batch_vecmat</a></li>
+    <li><a class="toc-link" href="#linalg-broadcast">linalg.broadcast</a></li>
+    <li><a class="toc-link" href="#linalg-contract">linalg.contract</a></li>
+    <li><a class="toc-link" href="#linalg-conv-1d">linalg.conv_1d</a></li>
+    <li><a class="toc-link" href="#linalg-conv-1d-ncw-fcw">linalg.conv_1d_ncw_fcw</a></li>
+    <li><a class="toc-link" href="#linalg-conv-1d-nwc-wcf">linalg.conv_1d_nwc_wcf</a></li>
+    <li><a class="toc-link" href="#linalg-conv-2d">linalg.conv_2d</a></li>
+    <li><a class="toc-link" href="#linalg-conv-2d-nchw-fchw">linalg.conv_2d_nchw_fchw</a></li>
+    <li><a class="toc-link" href="#linalg-conv-2d-nchw-fchw-q">linalg.conv_2d_nchw_fchw_q</a></li>
+    <li><a class="toc-link" href="#linalg-conv-2d-ngchw-fgchw">linalg.conv_2d_ngchw_fgchw</a></li>
+    <li><a class="toc-link" href="#linalg-conv-2d-ngchw-gfchw">linalg.conv_2d_ngchw_gfchw</a></li>
+    <li><a class="toc-link" href="#linalg-conv-2d-ngchw-gfchw-q">linalg.conv_2d_ngchw_gfchw_q</a></li>
+    <li><a class="toc-link" href="#linalg-conv-2d-nhwc-fhwc">linalg.conv_2d_nhwc_fhwc</a></li>
+    <li><a class="toc-link" href="#linalg-conv-2d-nhwc-fhwc-q">linalg.conv_2d_nhwc_fhwc_q</a></li>
+    <li><a class="toc-link" href="#linalg-conv-2d-nhwc-hwcf">linalg.conv_2d_nhwc_hwcf</a></li>
+    <li><a class="toc-link" href="#linalg-conv-2d-nhwc-hwcf-q">linalg.conv_2d_nhwc_hwcf_q</a></li>
+    <li><a class="toc-link" href="#linalg-conv-2d-nhwgc-gfhwc">linalg.conv_2d_nhwgc_gfhwc</a></li>
+    <li><a class="toc-link" href="#linalg-conv-2d-nhwgc-gfhwc-q">linalg.conv_2d_nhwgc_gfhwc_q</a></li>
+    <li><a class="toc-link" href="#linalg-conv-3d">linalg.conv_3d</a></li>
+    <li><a class="toc-link" href="#linalg-conv-3d-ncdhw-fcdhw">linalg.conv_3d_ncdhw_fcdhw</a></li>
+    <li><a class="toc-link" href="#linalg-conv-3d-ndhwc-dhwcf">linalg.conv_3d_ndhwc_dhwcf</a></li>
+    <li><a class="toc-link" href="#linalg-conv-3d-ndhwc-dhwcf-q">linalg.conv_3d_ndhwc_dhwcf_q</a></li>
+    <li><a class="toc-link" href="#linalg-copy">linalg.copy</a></li>
+    <li><a class="toc-link" href="#linalg-depthwise-conv-1d-ncw-cw">linalg.depthwise_conv_1d_ncw_cw</a></li>
+    <li><a class="toc-link" href="#linalg-depthwise-conv-1d-nwc-wc">linalg.depthwise_conv_1d_nwc_wc</a></li>
+    <li><a class="toc-link" href="#linalg-depthwise-conv-1d-nwc-wcm">linalg.depthwise_conv_1d_nwc_wcm</a></li>
+    <li><a class="toc-link" href="#linalg-depthwise-conv-2d-nchw-chw">linalg.depthwise_conv_2d_nchw_chw</a></li>
+    <li><a class="toc-link" href="#linalg-depthwise-conv-2d-nhwc-hwc">linalg.depthwise_conv_2d_nhwc_hwc</a></li>
+    <li><a class="toc-link" href="#linalg-depthwise-conv-2d-nhwc-hwc-q">linalg.depthwise_conv_2d_nhwc_hwc_q</a></li>
+    <li><a class="toc-link" href="#linalg-depthwise-conv-2d-nhwc-hwcm">linalg.depthwise_conv_2d_nhwc_hwcm</a></li>
+    <li><a class="toc-link" href="#linalg-depthwise-conv-2d-nhwc-hwcm-q">linalg.depthwise_conv_2d_nhwc_hwcm_q</a></li>
+    <li><a class="toc-link" href="#linalg-depthwise-conv-3d-ncdhw-cdhw">linalg.depthwise_conv_3d_ncdhw_cdhw</a></li>
+    <li><a class="toc-link" href="#linalg-depthwise-conv-3d-ndhwc-dhwc">linalg.depthwise_conv_3d_ndhwc_dhwc</a></li>
+    <li><a class="toc-link" href="#linalg-depthwise-conv-3d-ndhwc-dhwcm">linalg.depthwise_conv_3d_ndhwc_dhwcm</a></li>
+    <li><a class="toc-link" href="#linalg-dot">linalg.dot</a></li>
+    <li><a class="toc-link" href="#linalg-elementwise">linalg.elementwise</a></li>
+    <li><a class="toc-link" href="#linalg-fill">linalg.fill</a></li>
+    <li><a class="toc-link" href="#linalg-fill-rng-2d">linalg.fill_rng_2d</a></li>
+    <li><a class="toc-link" href="#linalg-generic">linalg.generic</a></li>
+    <li><a class="toc-link" href="#linalg-index">linalg.index</a></li>
+    <li><a class="toc-link" href="#linalg-map">linalg.map</a></li>
+    <li><a class="toc-link" href="#linalg-matmul">linalg.matmul</a></li>
+    <li><a class="toc-link" href="#linalg-matvec">linalg.matvec</a></li>
+    <li><a class="toc-link" href="#linalg-mmt4d">linalg.mmt4d</a></li>
+    <li><a class="toc-link" href="#linalg-pack">linalg.pack</a></li>
+    <li><a class="toc-link" href="#linalg-pooling-nchw-max">linalg.pooling_nchw_max</a></li>
+    <li><a class="toc-link" href="#linalg-pooling-nchw-sum">linalg.pooling_nchw_sum</a></li>
+    <li><a class="toc-link" href="#linalg-pooling-ncw-max">linalg.pooling_ncw_max</a></li>
+    <li><a class="toc-link" href="#linalg-pooling-ncw-sum">linalg.pooling_ncw_sum</a></li>
+    <li><a class="toc-link" href="#linalg-pooling-ndhwc-max">linalg.pooling_ndhwc_max</a></li>
+    <li><a class="toc-link" href="#linalg-pooling-ndhwc-min">linalg.pooling_ndhwc_min</a></li>
+    <li><a class="toc-link" href="#linalg-pooling-ndhwc-sum">linalg.pooling_ndhwc_sum</a></li>
+    <li><a class="toc-link" href="#linalg-pooling-nhwc-max">linalg.pooling_nhwc_max</a></li>
+    <li><a class="toc-link" href="#linalg-pooling-nhwc-max-unsigned">linalg.pooling_nhwc_max_unsigned</a></li>
+    <li><a class="toc-link" href="#linalg-pooling-nhwc-min">linalg.pooling_nhwc_min</a></li>
+    <li><a class="toc-link" href="#linalg-pooling-nhwc-min-unsigned">linalg.pooling_nhwc_min_unsigned</a></li>
+    <li><a class="toc-link" href="#linalg-pooling-nhwc-sum">linalg.pooling_nhwc_sum</a></li>
+    <li><a class="toc-link" href="#linalg-pooling-nwc-max">linalg.pooling_nwc_max</a></li>
+    <li><a class="toc-link" href="#linalg-pooling-nwc-max-unsigned">linalg.pooling_nwc_max_unsigned</a></li>
+    <li><a class="toc-link" href="#linalg-pooling-nwc-min">linalg.pooling_nwc_min</a></li>
+    <li><a class="toc-link" href="#linalg-pooling-nwc-min-unsigned">linalg.pooling_nwc_min_unsigned</a></li>
+    <li><a class="toc-link" href="#linalg-pooling-nwc-sum">linalg.pooling_nwc_sum</a></li>
+    <li><a class="toc-link" href="#linalg-quantized-batch-matmul">linalg.quantized_batch_matmul</a></li>
+    <li><a class="toc-link" href="#linalg-quantized-matmul">linalg.quantized_matmul</a></li>
+    <li><a class="toc-link" href="#linalg-reduce">linalg.reduce</a></li>
+    <li><a class="toc-link" href="#linalg-scaled-contract">linalg.scaled_contract</a></li>
+    <li><a class="toc-link" href="#linalg-softmax">linalg.softmax</a></li>
+    <li><a class="toc-link" href="#linalg-transpose">linalg.transpose</a></li>
+    <li><a class="toc-link" href="#linalg-unpack">linalg.unpack</a></li>
+    <li><a class="toc-link" href="#linalg-vecmat">linalg.vecmat</a></li>
+    <li><a class="toc-link" href="#linalg-winograd-filter-transform">linalg.winograd_filter_transform</a></li>
+    <li><a class="toc-link" href="#linalg-winograd-input-transform">linalg.winograd_input_transform</a></li>
+    <li><a class="toc-link" href="#linalg-winograd-output-transform">linalg.winograd_output_transform</a></li>
+    <li><a class="toc-link" href="#linalg-yield">linalg.yield</a></li>
+  </ul>
+</aside>
+
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,614 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>omp — IR operations</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-book">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="ops.html">IR operations</a><span class="crumb-sep">/</span><span class="crumb-current">omp</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="nav-group">
+  <div class="nav-group-title"><a href="ir.html">The IR guide</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="ir-getting-started.html"><span class="nav-link-name">Getting started with DIL</span></a></li>
+    <li><a class="nav-link" href="ir-syntax.html"><span class="nav-link-name">The two syntaxes</span></a></li>
+    <li><a class="nav-link" href="ir-values-and-types.html"><span class="nav-link-name">Values and types</span></a></li>
+    <li><a class="nav-link" href="ir-control-flow.html"><span class="nav-link-name">Control flow</span></a></li>
+    <li><a class="nav-link" href="ir-memory.html"><span class="nav-link-name">Memory</span></a></li>
+    <li><a class="nav-link" href="ir-attributes.html"><span class="nav-link-name">Attributes with a meaning</span></a></li>
+    <li><a class="nav-link" href="ir-passes.html"><span class="nav-link-name">Passes and pipelines</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="irref.html">IR reference</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="irref-overview.html"><span class="nav-link-name">DIL language reference</span></a></li>
+    <li><a class="nav-link" href="irref-lexical.html"><span class="nav-link-name">Lexical structure</span></a></li>
+    <li><a class="nav-link" href="irref-types.html"><span class="nav-link-name">Types</span></a></li>
+    <li><a class="nav-link" href="irref-attributes.html"><span class="nav-link-name">Attributes</span></a></li>
+    <li><a class="nav-link" href="irref-aliases.html"><span class="nav-link-name">Aliases</span></a></li>
+    <li><a class="nav-link" href="irref-operations.html"><span class="nav-link-name">Operations</span></a></li>
+    <li><a class="nav-link" href="irref-grammar.html"><span class="nav-link-name">Grammar</span></a></li>
+    <li><a class="nav-link" href="irref-affine.html"><span class="nav-link-name">Affine maps and sets</span></a></li>
+    <li><a class="nav-link" href="irref-panics.html"><span class="nav-link-name">Panics, format strings and capture tables</span></a></li>
+    <li><a class="nav-link" href="irref-generics.html"><span class="nav-link-name">Generics (rewrite)</span></a></li>
+    <li><a class="nav-link" href="irref-asm.html"><span class="nav-link-name">Inline assembly</span></a></li>
+    <li><a class="nav-link" href="irref-gpu.html"><span class="nav-link-name">GPU kernels</span></a></li>
+    <li><a class="nav-link" href="irref-stdlib.html"><span class="nav-link-name">The first dialects: <code>arith</code> and <code>func</code></span></a></li>
+    <li><a class="nav-link" href="irref-verify.html"><span class="nav-link-name">Checking and the standard pipeline</span></a></li>
+    <li><a class="nav-link" href="irref-verification.html"><span class="nav-link-name">Verification (design; phases 0 to 2 built, phase 3 started)</span></a></li>
+    <li><a class="nav-link" href="irref-declarative.html"><span class="nav-link-name">Declarative op descriptions</span></a></li>
+    <li><a class="nav-link" href="irref-dialects.html"><span class="nav-link-name">Writing a dialect</span></a></li>
+    <li><a class="nav-link" href="irref-builder.html"><span class="nav-link-name">The builder</span></a></li>
+    <li><a class="nav-link" href="irref-converter.html"><span class="nav-link-name">From text to IR: the converter</span></a></li>
+    <li><a class="nav-link" href="irref-recovery.html"><span class="nav-link-name">Error recovery</span></a></li>
+    <li><a class="nav-link" href="irref-testing.html"><span class="nav-link-name">Testing</span></a></li>
+    <li><a class="nav-link" href="irref-vm.html"><span class="nav-link-name">The VM</span></a></li>
+    <li><a class="nav-link" href="irref-jit.html"><span class="nav-link-name">The JIT</span></a></li>
+    <li><a class="nav-link" href="irref-differences.html"><span class="nav-link-name">Differences from MLIR, planned work, limits</span></a></li>
+    <li><a class="nav-link" href="irref-leftovers.html"><span class="nav-link-name">Leftovers: known limitations and caveats</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="ops.html">IR operations</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="op-acc.html"><span class="nav-link-name">acc</span></a></li>
+    <li><a class="nav-link" href="op-affine.html"><span class="nav-link-name">affine</span></a></li>
+    <li><a class="nav-link" href="op-amdgpu.html"><span class="nav-link-name">amdgpu</span></a></li>
+    <li><a class="nav-link" href="op-arith.html"><span class="nav-link-name">arith</span></a></li>
+    <li><a class="nav-link" href="op-arm_neon.html"><span class="nav-link-name">arm_neon</span></a></li>
+    <li><a class="nav-link" href="op-arm_sme.html"><span class="nav-link-name">arm_sme</span></a></li>
+    <li><a class="nav-link" href="op-arm_sve.html"><span class="nav-link-name">arm_sve</span></a></li>
+    <li><a class="nav-link" href="op-array.html"><span class="nav-link-name">array</span></a></li>
+    <li><a class="nav-link" href="op-asm.html"><span class="nav-link-name">asm</span></a></li>
+    <li><a class="nav-link" href="op-async.html"><span class="nav-link-name">async</span></a></li>
+    <li><a class="nav-link" href="op-bufferization.html"><span class="nav-link-name">bufferization</span></a></li>
+    <li><a class="nav-link" href="op-builtin.html"><span class="nav-link-name">builtin</span></a></li>
+    <li><a class="nav-link" href="op-cf.html"><span class="nav-link-name">cf</span></a></li>
+    <li><a class="nav-link" href="op-complex.html"><span class="nav-link-name">complex</span></a></li>
+    <li><a class="nav-link" href="op-contract.html"><span class="nav-link-name">contract</span></a></li>
+    <li><a class="nav-link" href="op-coro.html"><span class="nav-link-name">coro</span></a></li>
+    <li><a class="nav-link" href="op-dyn.html"><span class="nav-link-name">dyn</span></a></li>
+    <li><a class="nav-link" href="op-emitc.html"><span class="nav-link-name">emitc</span></a></li>
+    <li><a class="nav-link" href="op-func.html"><span class="nav-link-name">func</span></a></li>
+    <li><a class="nav-link" href="op-gen.html"><span class="nav-link-name">gen</span></a></li>
+    <li><a class="nav-link" href="op-gpu.html"><span class="nav-link-name">gpu</span></a></li>
+    <li><a class="nav-link" href="op-index.html"><span class="nav-link-name">index</span></a></li>
+    <li><a class="nav-link" href="op-irdl.html"><span class="nav-link-name">irdl</span></a></li>
+    <li><a class="nav-link" href="op-layout.html"><span class="nav-link-name">layout</span></a></li>
+    <li><a class="nav-link" href="op-linalg.html"><span class="nav-link-name">linalg</span></a></li>
+    <li><a class="nav-link" href="op-llvm.html"><span class="nav-link-name">llvm</span></a></li>
+    <li><a class="nav-link" href="op-math.html"><span class="nav-link-name">math</span></a></li>
+    <li><a class="nav-link" href="op-memref.html"><span class="nav-link-name">memref</span></a></li>
+    <li><a class="nav-link" href="op-mpi.html"><span class="nav-link-name">mpi</span></a></li>
+    <li><a class="nav-link" href="op-nvgpu.html"><span class="nav-link-name">nvgpu</span></a></li>
+    <li><a class="nav-link" href="op-nvvm.html"><span class="nav-link-name">nvvm</span></a></li>
+    <li><a class="nav-link is-active" href="op-omp.html"><span class="nav-link-name">omp</span></a></li>
+    <li><a class="nav-link" href="op-pdl.html"><span class="nav-link-name">pdl</span></a></li>
+    <li><a class="nav-link" href="op-pdl_interp.html"><span class="nav-link-name">pdl_interp</span></a></li>
+    <li><a class="nav-link" href="op-quant.html"><span class="nav-link-name">quant</span></a></li>
+    <li><a class="nav-link" href="op-rewrite.html"><span class="nav-link-name">rewrite</span></a></li>
+    <li><a class="nav-link" href="op-rocdl.html"><span class="nav-link-name">rocdl</span></a></li>
+    <li><a class="nav-link" href="op-scf.html"><span class="nav-link-name">scf</span></a></li>
+    <li><a class="nav-link" href="op-shape.html"><span class="nav-link-name">shape</span></a></li>
+    <li><a class="nav-link" href="op-shard.html"><span class="nav-link-name">shard</span></a></li>
+    <li><a class="nav-link" href="op-smt.html"><span class="nav-link-name">smt</span></a></li>
+    <li><a class="nav-link" href="op-sparse_tensor.html"><span class="nav-link-name">sparse_tensor</span></a></li>
+    <li><a class="nav-link" href="op-spirv.html"><span class="nav-link-name">spirv</span></a></li>
+    <li><a class="nav-link" href="op-struct.html"><span class="nav-link-name">struct</span></a></li>
+    <li><a class="nav-link" href="op-target.html"><span class="nav-link-name">target</span></a></li>
+    <li><a class="nav-link" href="op-tensor.html"><span class="nav-link-name">tensor</span></a></li>
+    <li><a class="nav-link" href="op-tosa.html"><span class="nav-link-name">tosa</span></a></li>
+    <li><a class="nav-link" href="op-transform.html"><span class="nav-link-name">transform</span></a></li>
+    <li><a class="nav-link" href="op-type.html"><span class="nav-link-name">type</span></a></li>
+    <li><a class="nav-link" href="op-ub.html"><span class="nav-link-name">ub</span></a></li>
+    <li><a class="nav-link" href="op-vcix.html"><span class="nav-link-name">vcix</span></a></li>
+    <li><a class="nav-link" href="op-vector.html"><span class="nav-link-name">vector</span></a></li>
+    <li><a class="nav-link" href="op-wasmssa.html"><span class="nav-link-name">wasmssa</span></a></li>
+    <li><a class="nav-link" href="op-x86.html"><span class="nav-link-name">x86</span></a></li>
+    <li><a class="nav-link" href="op-xegpu.html"><span class="nav-link-name">xegpu</span></a></li>
+    <li><a class="nav-link" href="op-xevm.html"><span class="nav-link-name">xevm</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="book.html">The language →</a></div>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">IR operations</div>
+<h1>omp</h1>
+<p>OpenMP directives: parallel regions, worksharing loops and tasks, mirrored from MLIR's <code>omp</code>.</p>
+<p>75 operations.</p>
+<h2 class="book-heading" id="omp-affinity-entry">omp.affinity_entry</h2>
+<p>Operands: <code>addr,len</code></p>
+<p>Results: <code>entry</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%entry = <span class="tok-str">&quot;omp.affinity_entry&quot;</span>(%addr, %len) : (type-of-addr, type-of-len) -&gt; (type-of-entry)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="omp-alloc-shared-mem">omp.alloc_shared_mem</h2>
+<p>Operands: <code>mem_array_size</code></p>
+<p>Results: <code>_unnamed_</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%_unnamed_ = <span class="tok-str">&quot;omp.alloc_shared_mem&quot;</span>(%mem_array_size) : (type-of-mem_array_size) -&gt; (type-of-_unnamed_)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="omp-allocate-dir">omp.allocate_dir</h2>
+<p>Operands: <code>varList*,allocator</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;omp.allocate_dir&quot;</span>(%varList*, %allocator) : (type-of-varList*, type-of-allocator) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="omp-allocate-free">omp.allocate_free</h2>
+<p>Operands: <code>varList*,allocator</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;omp.allocate_free&quot;</span>(%varList*, %allocator) : (type-of-varList*, type-of-allocator) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="omp-atomic-capture">omp.atomic.capture</h2>
+<p><code>omp</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;omp.atomic.capture&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="omp-atomic-compare">omp.atomic.compare</h2>
+<p>Operands: <code>x</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;omp.atomic.compare&quot;</span>(%x) : (type-of-x) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="omp-atomic-read">omp.atomic.read</h2>
+<p>Operands: <code>x,v</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;omp.atomic.read&quot;</span>(%x, %v) : (type-of-x, type-of-v) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="omp-atomic-update">omp.atomic.update</h2>
+<p>Operands: <code>x</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;omp.atomic.update&quot;</span>(%x) : (type-of-x) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="omp-atomic-write">omp.atomic.write</h2>
+<p>Operands: <code>x,expr</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;omp.atomic.write&quot;</span>(%x, %expr) : (type-of-x, type-of-expr) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="omp-barrier">omp.barrier</h2>
+<p><code>omp</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;omp.barrier&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="omp-cancel">omp.cancel</h2>
+<p>Operands: <code>if_expr</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;omp.cancel&quot;</span>(%if_expr) : (type-of-if_expr) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="omp-cancellation-point">omp.cancellation_point</h2>
+<p><code>omp</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;omp.cancellation_point&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="omp-canonical-loop">omp.canonical_loop</h2>
+<p>Operands: <code>tripCount,cli</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;omp.canonical_loop&quot;</span>(%tripCount, %cli) : (type-of-tripCount, type-of-cli) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="omp-critical">omp.critical</h2>
+<p><code>omp</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;omp.critical&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="omp-critical-declare">omp.critical.declare</h2>
+<p><code>omp</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;omp.critical.declare&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="omp-declare-mapper">omp.declare_mapper</h2>
+<p><code>omp</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;omp.declare_mapper&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: isolated from above.</p>
+<h2 class="book-heading" id="omp-declare-mapper-info">omp.declare_mapper.info</h2>
+<p>Operands: <code>map_vars*,map_iterated*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;omp.declare_mapper.info&quot;</span>(%map_vars*, %map_iterated*) : (type-of-map_vars*, type-of-map_iterated*) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: terminator.</p>
+<h2 class="book-heading" id="omp-declare-reduction">omp.declare_reduction</h2>
+<p><code>omp</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;omp.declare_reduction&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: isolated from above.</p>
+<h2 class="book-heading" id="omp-declare-simd">omp.declare_simd</h2>
+<p>Operands: <code>aligned_vars*,linear_vars*,linear_step_vars*,uniform_vars*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;omp.declare_simd&quot;</span>(%aligned_vars*, %linear_vars*, %linear_step_vars*, %uniform_vars*) : (type-of-aligned_vars*, type-of-linear_vars*, type-of-linear_step_vars*, type-of-uniform_vars*) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="omp-dispatch">omp.dispatch</h2>
+<p>Operands: <code>nocontext,novariants</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;omp.dispatch&quot;</span>(%nocontext, %novariants) : (type-of-nocontext, type-of-novariants) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="omp-distribute">omp.distribute</h2>
+<p>Operands: <code>allocate_vars*,allocator_vars*,dist_schedule_chunk_size,private_vars*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;omp.distribute&quot;</span>(%allocate_vars*, %allocator_vars*, %dist_schedule_chunk_size, %private_vars*) : (type-of-allocate_vars*, type-of-allocator_vars*, type-of-dist_schedule_chunk_size, type-of-private_vars*) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="omp-error">omp.error</h2>
+<p>Operands: <code>message_expr</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;omp.error&quot;</span>(%message_expr) : (type-of-message_expr) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="omp-flush">omp.flush</h2>
+<p>Operands: <code>varList*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;omp.flush&quot;</span>(%varList*) : (type-of-varList*) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="omp-free-shared-mem">omp.free_shared_mem</h2>
+<p>Operands: <code>mem_array_size,heapref</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;omp.free_shared_mem&quot;</span>(%mem_array_size, %heapref) : (type-of-mem_array_size, type-of-heapref) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="omp-fuse">omp.fuse</h2>
+<p>Operands: <code>generatees*,applyees*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;omp.fuse&quot;</span>(%generatees*, %applyees*) : (type-of-generatees*, type-of-applyees*) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="omp-groupprivate">omp.groupprivate</h2>
+<p>Results: <code>gp_addr</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%gp_addr = <span class="tok-str">&quot;omp.groupprivate&quot;</span>() : () -&gt; (type-of-gp_addr)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="omp-interchange">omp.interchange</h2>
+<p>Operands: <code>generatees*,applyees*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;omp.interchange&quot;</span>(%generatees*, %applyees*) : (type-of-generatees*, type-of-applyees*) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="omp-interop-destroy">omp.interop.destroy</h2>
+<p>Operands: <code>interop_var,device,depend_vars*,depend_iterated*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;omp.interop.destroy&quot;</span>(%interop_var, %device, %depend_vars*, %depend_iterated*) : (type-of-interop_var, type-of-device, type-of-depend_vars*, type-of-depend_iterated*) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="omp-interop-init">omp.interop.init</h2>
+<p>Operands: <code>interop_var,device,depend_vars*,depend_iterated*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;omp.interop.init&quot;</span>(%interop_var, %device, %depend_vars*, %depend_iterated*) : (type-of-interop_var, type-of-device, type-of-depend_vars*, type-of-depend_iterated*) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="omp-interop-use">omp.interop.use</h2>
+<p>Operands: <code>interop_var,device,depend_vars*,depend_iterated*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;omp.interop.use&quot;</span>(%interop_var, %device, %depend_vars*, %depend_iterated*) : (type-of-interop_var, type-of-device, type-of-depend_vars*, type-of-depend_iterated*) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="omp-iterator">omp.iterator</h2>
+<p>Operands: <code>loop_lower_bounds*,loop_upper_bounds*,loop_steps*</code></p>
+<p>Results: <code>iterated</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%iterated = <span class="tok-str">&quot;omp.iterator&quot;</span>(%loop_lower_bounds*, %loop_upper_bounds*, %loop_steps*) : (type-of-loop_lower_bounds*, type-of-loop_upper_bounds*, type-of-loop_steps*) -&gt; (type-of-iterated)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="omp-loop">omp.loop</h2>
+<p>Operands: <code>private_vars*,reduction_vars*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;omp.loop&quot;</span>(%private_vars*, %reduction_vars*) : (type-of-private_vars*, type-of-reduction_vars*) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="omp-loop-nest">omp.loop_nest</h2>
+<p>Operands: <code>loop_lower_bounds*,loop_upper_bounds*,loop_steps*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;omp.loop_nest&quot;</span>(%loop_lower_bounds*, %loop_upper_bounds*, %loop_steps*) : (type-of-loop_lower_bounds*, type-of-loop_upper_bounds*, type-of-loop_steps*) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="omp-map-bounds">omp.map.bounds</h2>
+<p>Operands: <code>lower_bound,upper_bound,extent,stride,start_idx</code></p>
+<p>Results: <code>result</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result = <span class="tok-str">&quot;omp.map.bounds&quot;</span>(%lower_bound, %upper_bound, %extent, %stride, %start_idx) : (type-of-lower_bound, type-of-upper_bound, type-of-extent, type-of-stride, type-of-start_idx) -&gt; (type-of-result)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="omp-map-info">omp.map.info</h2>
+<p>Operands: <code>var_ptr,var_ptr_ptr,members*,bounds*</code></p>
+<p>Results: <code>omp_ptr</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%omp_ptr = <span class="tok-str">&quot;omp.map.info&quot;</span>(%var_ptr, %var_ptr_ptr, %members*, %bounds*) : (type-of-var_ptr, type-of-var_ptr_ptr, type-of-members*, type-of-bounds*) -&gt; (type-of-omp_ptr)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="omp-masked">omp.masked</h2>
+<p>Operands: <code>filtered_thread_id</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;omp.masked&quot;</span>(%filtered_thread_id) : (type-of-filtered_thread_id) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="omp-master">omp.master</h2>
+<p><code>omp</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;omp.master&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="omp-new-cli">omp.new_cli</h2>
+<p>Results: <code>result</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result = <span class="tok-str">&quot;omp.new_cli&quot;</span>() : () -&gt; (type-of-result)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="omp-ordered">omp.ordered</h2>
+<p>Operands: <code>doacross_depend_vars*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;omp.ordered&quot;</span>(%doacross_depend_vars*) : (type-of-doacross_depend_vars*) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="omp-ordered-region">omp.ordered.region</h2>
+<p><code>omp</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;omp.ordered.region&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="omp-parallel">omp.parallel</h2>
+<p>Operands: <code>allocate_vars*,allocator_vars*,if_expr,num_threads_vars*,private_vars*,reduction_vars*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;omp.parallel&quot;</span>(%allocate_vars*, %allocator_vars*, %if_expr, %num_threads_vars*, %private_vars*, %reduction_vars*) : (type-of-allocate_vars*, type-of-allocator_vars*, type-of-if_expr, type-of-num_threads_vars*, type-of-private_vars*, type-of-reduction_vars*) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="omp-private">omp.private</h2>
+<p><code>omp</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;omp.private&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: isolated from above.</p>
+<h2 class="book-heading" id="omp-reverse">omp.reverse</h2>
+<p>Operands: <code>generatees*,applyees*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;omp.reverse&quot;</span>(%generatees*, %applyees*) : (type-of-generatees*, type-of-applyees*) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="omp-scan">omp.scan</h2>
+<p>Operands: <code>inclusive_vars*,exclusive_vars*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;omp.scan&quot;</span>(%inclusive_vars*, %exclusive_vars*) : (type-of-inclusive_vars*, type-of-exclusive_vars*) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="omp-scope">omp.scope</h2>
+<p>Operands: <code>allocate_vars*,allocator_vars*,private_vars*,reduction_vars*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;omp.scope&quot;</span>(%allocate_vars*, %allocator_vars*, %private_vars*, %reduction_vars*) : (type-of-allocate_vars*, type-of-allocator_vars*, type-of-private_vars*, type-of-reduction_vars*) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="omp-section">omp.section</h2>
+<p><code>omp</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;omp.section&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="omp-sections">omp.sections</h2>
+<p>Operands: <code>allocate_vars*,allocator_vars*,private_vars*,reduction_vars*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;omp.sections&quot;</span>(%allocate_vars*, %allocator_vars*, %private_vars*, %reduction_vars*) : (type-of-allocate_vars*, type-of-allocator_vars*, type-of-private_vars*, type-of-reduction_vars*) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="omp-simd">omp.simd</h2>
+<p>Operands: <code>aligned_vars*,if_expr,linear_vars*,linear_step_vars*,nontemporal_vars*,private_vars*,reduction_vars*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;omp.simd&quot;</span>(%aligned_vars*, %if_expr, %linear_vars*, %linear_step_vars*, %nontemporal_vars*, %private_vars*, %reduction_vars*) : (type-of-aligned_vars*, type-of-if_expr, type-of-linear_vars*, type-of-linear_step_vars*, type-of-nontemporal_vars*, type-of-private_vars*, type-of-reduction_vars*) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="omp-single">omp.single</h2>
+<p>Operands: <code>allocate_vars*,allocator_vars*,copyprivate_vars*,private_vars*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;omp.single&quot;</span>(%allocate_vars*, %allocator_vars*, %copyprivate_vars*, %private_vars*) : (type-of-allocate_vars*, type-of-allocator_vars*, type-of-copyprivate_vars*, type-of-private_vars*) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="omp-stripe">omp.stripe</h2>
+<p>Operands: <code>generatees*,applyees*,sizes*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;omp.stripe&quot;</span>(%generatees*, %applyees*, %sizes*) : (type-of-generatees*, type-of-applyees*, type-of-sizes*) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="omp-target">omp.target</h2>
+<p>Operands: <code>allocate_vars*,allocator_vars*,depend_vars*,depend_iterated*,device,dyn_groupprivate_size,has_device_addr_vars*,host_eval_vars*,if_expr,in_reduction_vars*,is_device_ptr_vars*,map_vars*,map_iterated*,private_vars*,thread_limit_vars*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;omp.target&quot;</span>(%allocate_vars*, %allocator_vars*, %depend_vars*, %depend_iterated*, %device, %dyn_groupprivate_size, %has_device_addr_vars*, %host_eval_vars*, %if_expr, %in_reduction_vars*, %is_device_ptr_vars*, %map_vars*, %map_iterated*, %private_vars*, %thread_limit_vars*) : (type-of-allocate_vars*, type-of-allocator_vars*, type-of-depend_vars*, type-of-depend_iterated*, type-of-device, type-of-dyn_groupprivate_size, type-of-has_device_addr_vars*, type-of-host_eval_vars*, type-of-if_expr, type-of-in_reduction_vars*, type-of-is_device_ptr_vars*, type-of-map_vars*, type-of-map_iterated*, type-of-private_vars*, type-of-thread_limit_vars*) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: isolated from above.</p>
+<h2 class="book-heading" id="omp-target-allocmem">omp.target_allocmem</h2>
+<p>Operands: <code>device,typeparams*,shape*</code></p>
+<p>Results: <code>_unnamed_</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%_unnamed_ = <span class="tok-str">&quot;omp.target_allocmem&quot;</span>(%device, %typeparams*, %shape*) : (type-of-device, type-of-typeparams*, type-of-shape*) -&gt; (type-of-_unnamed_)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="omp-target-data">omp.target_data</h2>
+<p>Operands: <code>device,if_expr,map_vars*,map_iterated*,use_device_addr_vars*,use_device_ptr_vars*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;omp.target_data&quot;</span>(%device, %if_expr, %map_vars*, %map_iterated*, %use_device_addr_vars*, %use_device_ptr_vars*) : (type-of-device, type-of-if_expr, type-of-map_vars*, type-of-map_iterated*, type-of-use_device_addr_vars*, type-of-use_device_ptr_vars*) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="omp-target-enter-data">omp.target_enter_data</h2>
+<p>Operands: <code>depend_vars*,depend_iterated*,device,if_expr,map_vars*,map_iterated*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;omp.target_enter_data&quot;</span>(%depend_vars*, %depend_iterated*, %device, %if_expr, %map_vars*, %map_iterated*) : (type-of-depend_vars*, type-of-depend_iterated*, type-of-device, type-of-if_expr, type-of-map_vars*, type-of-map_iterated*) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="omp-target-exit-data">omp.target_exit_data</h2>
+<p>Operands: <code>depend_vars*,depend_iterated*,device,if_expr,map_vars*,map_iterated*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;omp.target_exit_data&quot;</span>(%depend_vars*, %depend_iterated*, %device, %if_expr, %map_vars*, %map_iterated*) : (type-of-depend_vars*, type-of-depend_iterated*, type-of-device, type-of-if_expr, type-of-map_vars*, type-of-map_iterated*) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="omp-target-freemem">omp.target_freemem</h2>
+<p>Operands: <code>device,heapref</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;omp.target_freemem&quot;</span>(%device, %heapref) : (type-of-device, type-of-heapref) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="omp-target-update">omp.target_update</h2>
+<p>Operands: <code>depend_vars*,depend_iterated*,device,if_expr,map_vars*,map_iterated*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;omp.target_update&quot;</span>(%depend_vars*, %depend_iterated*, %device, %if_expr, %map_vars*, %map_iterated*) : (type-of-depend_vars*, type-of-depend_iterated*, type-of-device, type-of-if_expr, type-of-map_vars*, type-of-map_iterated*) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="omp-task">omp.task</h2>
+<p>Operands: <code>iterated*,affinity_vars*,allocate_vars*,allocator_vars*,depend_vars*,depend_iterated*,final,if_expr,in_reduction_vars*,priority,private_vars*,event_handle</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;omp.task&quot;</span>(%iterated*, %affinity_vars*, %allocate_vars*, %allocator_vars*, %depend_vars*, %depend_iterated*, %final, %if_expr, %in_reduction_vars*, %priority, %private_vars*, %event_handle) : (type-of-iterated*, type-of-affinity_vars*, type-of-allocate_vars*, type-of-allocator_vars*, type-of-depend_vars*, type-of-depend_iterated*, type-of-final, type-of-if_expr, type-of-in_reduction_vars*, type-of-priority, type-of-private_vars*, type-of-event_handle) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="omp-taskgroup">omp.taskgroup</h2>
+<p>Operands: <code>allocate_vars*,allocator_vars*,task_reduction_vars*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;omp.taskgroup&quot;</span>(%allocate_vars*, %allocator_vars*, %task_reduction_vars*) : (type-of-allocate_vars*, type-of-allocator_vars*, type-of-task_reduction_vars*) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="omp-taskloop-context">omp.taskloop.context</h2>
+<p>Operands: <code>allocate_vars*,allocator_vars*,final,grainsize,if_expr,in_reduction_vars*,num_tasks,priority,private_vars*,reduction_vars*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;omp.taskloop.context&quot;</span>(%allocate_vars*, %allocator_vars*, %final, %grainsize, %if_expr, %in_reduction_vars*, %num_tasks, %priority, %private_vars*, %reduction_vars*) : (type-of-allocate_vars*, type-of-allocator_vars*, type-of-final, type-of-grainsize, type-of-if_expr, type-of-in_reduction_vars*, type-of-num_tasks, type-of-priority, type-of-private_vars*, type-of-reduction_vars*) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="omp-taskloop-wrapper">omp.taskloop.wrapper</h2>
+<p><code>omp</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;omp.taskloop.wrapper&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="omp-taskwait">omp.taskwait</h2>
+<p>Operands: <code>depend_vars*,depend_iterated*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;omp.taskwait&quot;</span>(%depend_vars*, %depend_iterated*) : (type-of-depend_vars*, type-of-depend_iterated*) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="omp-taskyield">omp.taskyield</h2>
+<p><code>omp</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;omp.taskyield&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="omp-teams">omp.teams</h2>
+<p>Operands: <code>allocate_vars*,allocator_vars*,dyn_groupprivate_size,if_expr,num_teams_lower,num_teams_upper_vars*,private_vars*,reduction_vars*,thread_limit_vars*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;omp.teams&quot;</span>(%allocate_vars*, %allocator_vars*, %dyn_groupprivate_size, %if_expr, %num_teams_lower, %num_teams_upper_vars*, %private_vars*, %reduction_vars*, %thread_limit_vars*) : (type-of-allocate_vars*, type-of-allocator_vars*, type-of-dyn_groupprivate_size, type-of-if_expr, type-of-num_teams_lower, type-of-num_teams_upper_vars*, type-of-private_vars*, type-of-reduction_vars*, type-of-thread_limit_vars*) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="omp-terminator">omp.terminator</h2>
+<p><code>omp</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;omp.terminator&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: terminator.</p>
+<h2 class="book-heading" id="omp-threadprivate">omp.threadprivate</h2>
+<p>Operands: <code>sym_addr</code></p>
+<p>Results: <code>tls_addr</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%tls_addr = <span class="tok-str">&quot;omp.threadprivate&quot;</span>(%sym_addr) : (type-of-sym_addr) -&gt; (type-of-tls_addr)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="omp-tile">omp.tile</h2>
+<p>Operands: <code>generatees*,applyees*,sizes*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;omp.tile&quot;</span>(%generatees*, %applyees*, %sizes*) : (type-of-generatees*, type-of-applyees*, type-of-sizes*) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="omp-unroll-full">omp.unroll_full</h2>
+<p>Operands: <code>applyee</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;omp.unroll_full&quot;</span>(%applyee) : (type-of-applyee) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="omp-unroll-heuristic">omp.unroll_heuristic</h2>
+<p>Operands: <code>applyee</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;omp.unroll_heuristic&quot;</span>(%applyee) : (type-of-applyee) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="omp-unroll-partial">omp.unroll_partial</h2>
+<p>Operands: <code>applyee</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;omp.unroll_partial&quot;</span>(%applyee) : (type-of-applyee) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="omp-workdistribute">omp.workdistribute</h2>
+<p><code>omp</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;omp.workdistribute&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="omp-workshare">omp.workshare</h2>
+<p><code>omp</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;omp.workshare&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="omp-workshare-loop-wrapper">omp.workshare.loop_wrapper</h2>
+<p><code>omp</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;omp.workshare.loop_wrapper&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="omp-wsloop">omp.wsloop</h2>
+<p>Operands: <code>allocate_vars*,allocator_vars*,linear_vars*,linear_step_vars*,private_vars*,reduction_vars*,schedule_chunk</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;omp.wsloop&quot;</span>(%allocate_vars*, %allocator_vars*, %linear_vars*, %linear_step_vars*, %private_vars*, %reduction_vars*, %schedule_chunk) : (type-of-allocate_vars*, type-of-allocator_vars*, type-of-linear_vars*, type-of-linear_step_vars*, type-of-private_vars*, type-of-reduction_vars*, type-of-schedule_chunk) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="omp-yield">omp.yield</h2>
+<p>Operands: <code>results*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;omp.yield&quot;</span>(%results*) : (type-of-results*) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: terminator.</p>
+
+      </article>
+      <nav class="prev-next" aria-label="Chapter pagination">
+  <a class="pager-card" href="op-nvvm.html"><span class="pager-dir">← Previous</span><span class="pager-label">nvvm</span></a>
+  <a class="pager-card is-next" href="op-pdl.html"><span class="pager-dir">Next →</span><span class="pager-label">pdl</span></a>
+</nav>
+
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    <aside class="toc" aria-label="On this page">
+  <div class="toc-title">On this page</div>
+  <ul class="toc-list">
+    <li><a class="toc-link" href="#omp-affinity-entry">omp.affinity_entry</a></li>
+    <li><a class="toc-link" href="#omp-alloc-shared-mem">omp.alloc_shared_mem</a></li>
+    <li><a class="toc-link" href="#omp-allocate-dir">omp.allocate_dir</a></li>
+    <li><a class="toc-link" href="#omp-allocate-free">omp.allocate_free</a></li>
+    <li><a class="toc-link" href="#omp-atomic-capture">omp.atomic.capture</a></li>
+    <li><a class="toc-link" href="#omp-atomic-compare">omp.atomic.compare</a></li>
+    <li><a class="toc-link" href="#omp-atomic-read">omp.atomic.read</a></li>
+    <li><a class="toc-link" href="#omp-atomic-update">omp.atomic.update</a></li>
+    <li><a class="toc-link" href="#omp-atomic-write">omp.atomic.write</a></li>
+    <li><a class="toc-link" href="#omp-barrier">omp.barrier</a></li>
+    <li><a class="toc-link" href="#omp-cancel">omp.cancel</a></li>
+    <li><a class="toc-link" href="#omp-cancellation-point">omp.cancellation_point</a></li>
+    <li><a class="toc-link" href="#omp-canonical-loop">omp.canonical_loop</a></li>
+    <li><a class="toc-link" href="#omp-critical">omp.critical</a></li>
+    <li><a class="toc-link" href="#omp-critical-declare">omp.critical.declare</a></li>
+    <li><a class="toc-link" href="#omp-declare-mapper">omp.declare_mapper</a></li>
+    <li><a class="toc-link" href="#omp-declare-mapper-info">omp.declare_mapper.info</a></li>
+    <li><a class="toc-link" href="#omp-declare-reduction">omp.declare_reduction</a></li>
+    <li><a class="toc-link" href="#omp-declare-simd">omp.declare_simd</a></li>
+    <li><a class="toc-link" href="#omp-dispatch">omp.dispatch</a></li>
+    <li><a class="toc-link" href="#omp-distribute">omp.distribute</a></li>
+    <li><a class="toc-link" href="#omp-error">omp.error</a></li>
+    <li><a class="toc-link" href="#omp-flush">omp.flush</a></li>
+    <li><a class="toc-link" href="#omp-free-shared-mem">omp.free_shared_mem</a></li>
+    <li><a class="toc-link" href="#omp-fuse">omp.fuse</a></li>
+    <li><a class="toc-link" href="#omp-groupprivate">omp.groupprivate</a></li>
+    <li><a class="toc-link" href="#omp-interchange">omp.interchange</a></li>
+    <li><a class="toc-link" href="#omp-interop-destroy">omp.interop.destroy</a></li>
+    <li><a class="toc-link" href="#omp-interop-init">omp.interop.init</a></li>
+    <li><a class="toc-link" href="#omp-interop-use">omp.interop.use</a></li>
+    <li><a class="toc-link" href="#omp-iterator">omp.iterator</a></li>
+    <li><a class="toc-link" href="#omp-loop">omp.loop</a></li>
+    <li><a class="toc-link" href="#omp-loop-nest">omp.loop_nest</a></li>
+    <li><a class="toc-link" href="#omp-map-bounds">omp.map.bounds</a></li>
+    <li><a class="toc-link" href="#omp-map-info">omp.map.info</a></li>
+    <li><a class="toc-link" href="#omp-masked">omp.masked</a></li>
+    <li><a class="toc-link" href="#omp-master">omp.master</a></li>
+    <li><a class="toc-link" href="#omp-new-cli">omp.new_cli</a></li>
+    <li><a class="toc-link" href="#omp-ordered">omp.ordered</a></li>
+    <li><a class="toc-link" href="#omp-ordered-region">omp.ordered.region</a></li>
+    <li><a class="toc-link" href="#omp-parallel">omp.parallel</a></li>
+    <li><a class="toc-link" href="#omp-private">omp.private</a></li>
+    <li><a class="toc-link" href="#omp-reverse">omp.reverse</a></li>
+    <li><a class="toc-link" href="#omp-scan">omp.scan</a></li>
+    <li><a class="toc-link" href="#omp-scope">omp.scope</a></li>
+    <li><a class="toc-link" href="#omp-section">omp.section</a></li>
+    <li><a class="toc-link" href="#omp-sections">omp.sections</a></li>
+    <li><a class="toc-link" href="#omp-simd">omp.simd</a></li>
+    <li><a class="toc-link" href="#omp-single">omp.single</a></li>
+    <li><a class="toc-link" href="#omp-stripe">omp.stripe</a></li>
+    <li><a class="toc-link" href="#omp-target">omp.target</a></li>
+    <li><a class="toc-link" href="#omp-target-allocmem">omp.target_allocmem</a></li>
+    <li><a class="toc-link" href="#omp-target-data">omp.target_data</a></li>
+    <li><a class="toc-link" href="#omp-target-enter-data">omp.target_enter_data</a></li>
+    <li><a class="toc-link" href="#omp-target-exit-data">omp.target_exit_data</a></li>
+    <li><a class="toc-link" href="#omp-target-freemem">omp.target_freemem</a></li>
+    <li><a class="toc-link" href="#omp-target-update">omp.target_update</a></li>
+    <li><a class="toc-link" href="#omp-task">omp.task</a></li>
+    <li><a class="toc-link" href="#omp-taskgroup">omp.taskgroup</a></li>
+    <li><a class="toc-link" href="#omp-taskloop-context">omp.taskloop.context</a></li>
+    <li><a class="toc-link" href="#omp-taskloop-wrapper">omp.taskloop.wrapper</a></li>
+    <li><a class="toc-link" href="#omp-taskwait">omp.taskwait</a></li>
+    <li><a class="toc-link" href="#omp-taskyield">omp.taskyield</a></li>
+    <li><a class="toc-link" href="#omp-teams">omp.teams</a></li>
+    <li><a class="toc-link" href="#omp-terminator">omp.terminator</a></li>
+    <li><a class="toc-link" href="#omp-threadprivate">omp.threadprivate</a></li>
+    <li><a class="toc-link" href="#omp-tile">omp.tile</a></li>
+    <li><a class="toc-link" href="#omp-unroll-full">omp.unroll_full</a></li>
+    <li><a class="toc-link" href="#omp-unroll-heuristic">omp.unroll_heuristic</a></li>
+    <li><a class="toc-link" href="#omp-unroll-partial">omp.unroll_partial</a></li>
+    <li><a class="toc-link" href="#omp-workdistribute">omp.workdistribute</a></li>
+    <li><a class="toc-link" href="#omp-workshare">omp.workshare</a></li>
+    <li><a class="toc-link" href="#omp-workshare-loop-wrapper">omp.workshare.loop_wrapper</a></li>
+    <li><a class="toc-link" href="#omp-wsloop">omp.wsloop</a></li>
+    <li><a class="toc-link" href="#omp-yield">omp.yield</a></li>
+  </ul>
+</aside>
+
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

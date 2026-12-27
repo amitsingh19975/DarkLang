@@ -1,0 +1,324 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Rewrite laws — Compile time</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-book">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="comptime.html">Compile time</a><span class="crumb-sep">/</span><span class="crumb-current">Rewrite laws</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="nav-group">
+  <div class="nav-group-title"><a href="book.html">The Dark Guide</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="book-getting-started.html"><span class="nav-link-name">Getting started</span></a></li>
+    <li><a class="nav-link" href="book-lexical.html"><span class="nav-link-name">Comments, names and literals</span></a></li>
+    <li><a class="nav-link" href="book-variables.html"><span class="nav-link-name">Declarations, variables and constants</span></a></li>
+    <li><a class="nav-link" href="book-types.html"><span class="nav-link-name">Types, tuples and layout</span></a></li>
+    <li><a class="nav-link" href="book-integers.html"><span class="nav-link-name">Numbers</span></a></li>
+    <li><a class="nav-link" href="book-text.html"><span class="nav-link-name">Text and formatting</span></a></li>
+    <li><a class="nav-link" href="book-functions.html"><span class="nav-link-name">Functions</span></a></li>
+    <li><a class="nav-link" href="book-operators.html"><span class="nav-link-name">Operators</span></a></li>
+    <li><a class="nav-link" href="book-control-flow.html"><span class="nav-link-name">Conditions, ranges and jumps</span></a></li>
+    <li><a class="nav-link" href="book-loops.html"><span class="nav-link-name">Loops</span></a></li>
+    <li><a class="nav-link" href="book-patterns.html"><span class="nav-link-name">Pattern matching</span></a></li>
+    <li><a class="nav-link" href="book-structs.html"><span class="nav-link-name">Structs and methods</span></a></li>
+    <li><a class="nav-link" href="book-enums.html"><span class="nav-link-name">Enums</span></a></li>
+    <li><a class="nav-link" href="book-arrays.html"><span class="nav-link-name">Arrays, slices and tensors</span></a></li>
+    <li><a class="nav-link" href="book-collections.html"><span class="nav-link-name">Collections</span></a></li>
+    <li><a class="nav-link" href="book-iterators.html"><span class="nav-link-name">Optionals and coroutines</span></a></li>
+    <li><a class="nav-link" href="book-errors.html"><span class="nav-link-name">Error handling</span></a></li>
+    <li><a class="nav-link" href="book-ownership.html"><span class="nav-link-name">Ownership and modes</span></a></li>
+    <li><a class="nav-link" href="book-generics.html"><span class="nav-link-name">Generics</span></a></li>
+    <li><a class="nav-link" href="book-traits.html"><span class="nav-link-name">Traits</span></a></li>
+    <li><a class="nav-link" href="book-closures.html"><span class="nav-link-name">Closures and function types</span></a></li>
+    <li><a class="nav-link" href="book-context.html"><span class="nav-link-name">The context and allocators</span></a></li>
+    <li><a class="nav-link" href="book-contracts.html"><span class="nav-link-name">Contracts</span></a></li>
+    <li><a class="nav-link" href="book-attributes.html"><span class="nav-link-name">Attributes</span></a></li>
+    <li><a class="nav-link" href="book-concurrency.html"><span class="nav-link-name">Threads and synchronisation</span></a></li>
+    <li><a class="nav-link" href="book-async.html"><span class="nav-link-name">Async</span></a></li>
+    <li><a class="nav-link" href="book-parallel.html"><span class="nav-link-name">Parallel loops</span></a></li>
+    <li><a class="nav-link" href="book-simd.html"><span class="nav-link-name">Vectors (SIMD)</span></a></li>
+    <li><a class="nav-link" href="book-gpu.html"><span class="nav-link-name">GPU</span></a></li>
+    <li><a class="nav-link" href="book-modules.html"><span class="nav-link-name">Modules and packages</span></a></li>
+    <li><a class="nav-link" href="book-testing.html"><span class="nav-link-name">Testing and documentation</span></a></li>
+    <li><a class="nav-link" href="book-ui-inspector.html"><span class="nav-link-name">Inspecting a UI</span></a></li>
+    <li><a class="nav-link" href="book-docs.html"><span class="nav-link-name">Documentation</span></a></li>
+    <li><a class="nav-link" href="book-ffi.html"><span class="nav-link-name">Calling other languages</span></a></li>
+    <li><a class="nav-link" href="book-unsafe.html"><span class="nav-link-name">Unsafe code</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="comptime.html">Compile time</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="comptime-run.html"><span class="nav-link-name">Running code at compile time</span></a></li>
+    <li><a class="nav-link" href="comptime-if.html"><span class="nav-link-name">Compile-time decisions</span></a></li>
+    <li><a class="nav-link" href="comptime-reflection.html"><span class="nav-link-name">Type information</span></a></li>
+    <li><a class="nav-link" href="comptime-extend.html"><span class="nav-link-name">Extending the language</span></a></li>
+    <li><a class="nav-link is-active" href="comptime-rewrite.html"><span class="nav-link-name">Rewrite laws</span></a></li>
+    <li><a class="nav-link" href="comptime-code.html"><span class="nav-link-name">Code as a value</span></a></li>
+    <li><a class="nav-link" href="comptime-tokens.html"><span class="nav-link-name">Token streams</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="project.html">Projects and packages</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="project-build.html"><span class="nav-link-name">build.dk: the build script</span></a></li>
+    <li><a class="nav-link" href="project-interceptors.html"><span class="nav-link-name">Compiler messages</span></a></li>
+    <li><a class="nav-link" href="project-packages.html"><span class="nav-link-name">pkg.dk: library packages</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="tutorial.html">Tutorial</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="tutorial-1-setup.html"><span class="nav-link-name">1. Set up the project</span></a></li>
+    <li><a class="nav-link" href="tutorial-2-model.html"><span class="nav-link-name">2. Model a task</span></a></li>
+    <li><a class="nav-link" href="tutorial-3-list.html"><span class="nav-link-name">3. Keep a list</span></a></li>
+    <li><a class="nav-link" href="tutorial-4-change.html"><span class="nav-link-name">4. Change the list</span></a></li>
+    <li><a class="nav-link" href="tutorial-5-errors.html"><span class="nav-link-name">5. Handle mistakes</span></a></li>
+    <li><a class="nav-link" href="tutorial-6-tests.html"><span class="nav-link-name">6. Add tests</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="reference.html">Reference</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="ref-cheatsheet.html"><span class="nav-link-name">Cheat sheet</span></a></li>
+    <li><a class="nav-link" href="ref-commands.html"><span class="nav-link-name">Commands</span></a></li>
+    <li><a class="nav-link" href="std-overview.html"><span class="nav-link-name">A tour of the standard library</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="ir.html">The IR (DIL) →</a></div>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Compile time</div>
+<h1>Rewrite laws</h1>
+<p>A rewrite law tells the compiler that one expression may be replaced by another. You state what is true about your functions; the optimizer uses it to do less work, without the callers changing.</p>
+<div class="code-wrap"><pre><code class="lang-dark"><span class="tok-kw">use</span> std.io.{ println }
+
+<span class="tok-fn">rev</span> :: <span class="tok-kw">fn</span>(x: <span class="tok-type">i64</span>) -&gt; <span class="tok-type">i64</span> = <span class="tok-num">0</span> - x
+
+<span class="tok-fn">laws</span> :: rewrite(x: <span class="tok-type">i64</span>) {
+    rev(rev(x)) =&gt; x
+}
+
+<span class="tok-fn">main</span> :: <span class="tok-kw">fn</span>() {
+    n: <span class="tok-type">i64</span> = <span class="tok-num">5</span>
+    println(f<span class="tok-str">&quot;{rev(rev(n))}&quot;</span>)
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="code-wrap is-output"><pre><code class="lang-output">5</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>In a release build the two calls are gone. The names in the parentheses are the law's variables: each matches any expression of its type.</p>
+<p><strong>A law is trusted, not checked.</strong> If the two sides are not equal, a release build gives different results from a debug one.</p>
+<h2 class="book-heading" id="when-a-law-applies">When a law applies</h2>
+<p>Laws are used by release builds (<code>--release</code>). A debug build runs the code as written.</p>
+<p>The compiler does not replace eagerly. It keeps the left side, adds the right side as an equal way to compute it, applies every other law to both, and then picks the <strong>cheapest</strong>. So a law whose right side costs more does nothing, and two sides of the same cost may stay as they are.</p>
+<p><code>@cost</code> states what a function costs. Without it the compiler estimates from the body.</p>
+<div class="table-wrap"><table><thead><tr><th>Argument</th><th>Values</th></tr></thead><tbody>
+<tr><td><code>alloc</code></td><td>the number of allocations</td></tr>
+<tr><td><code>work</code></td><td><code>.const</code>, <code>.logN</code>, <code>.linear</code>, <code>.nLogN</code>, <code>.quad</code></td></tr>
+<tr><td><code>cycles</code></td><td>an estimate for constant work</td></tr>
+</tbody></table></div>
+<p>This program makes the difference visible by breaking the rule above: <code>fast</code> is not equal to <code>slow</code>. It prints <code>6</code> in a debug build and <code>105</code> with <code>--release</code>.</p>
+<div class="code-wrap"><pre><code class="lang-dark"><span class="tok-kw">use</span> std.io.{ println }
+
+<span class="tok-attr">@cost</span>(work = .linear)
+<span class="tok-fn">slow</span> :: <span class="tok-kw">fn</span>(x: <span class="tok-type">i64</span>) -&gt; <span class="tok-type">i64</span> = x + <span class="tok-num">1</span>
+<span class="tok-attr">@cost</span>(work = .const)
+<span class="tok-fn">fast</span> :: <span class="tok-kw">fn</span>(x: <span class="tok-type">i64</span>) -&gt; <span class="tok-type">i64</span> = x + <span class="tok-num">100</span>
+
+rewrite(x: <span class="tok-type">i64</span>) { slow(x) =&gt; fast(x) }
+
+<span class="tok-fn">main</span> :: <span class="tok-kw">fn</span>() {
+    n: <span class="tok-type">i64</span> = <span class="tok-num">5</span>
+    println(f<span class="tok-str">&quot;{slow(n)}&quot;</span>)
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="code-wrap is-output"><pre><code class="lang-output">6</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="writing-laws">Writing laws</h2>
+<p>A law set can be named, unnamed, or a single clause:</p>
+<div class="code-wrap"><pre><code class="lang-dark"><span class="tok-fn">laws</span> :: rewrite(x: <span class="tok-type">i64</span>) { rev(rev(x)) =&gt; x }
+rewrite(x: <span class="tok-type">i64</span>) { rev(rev(x)) =&gt; x }
+rewrite(x: <span class="tok-type">i64</span>) =&gt; rev(rev(x)) =&gt; x</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="table-wrap"><table><thead><tr><th>Arrow</th><th>Meaning</th></tr></thead><tbody>
+<tr><td><code>lhs =&gt; rhs</code></td><td>the left side may become the right side</td></tr>
+<tr><td><code>lhs &lt;=&gt; rhs</code></td><td>either may become the other</td></tr>
+</tbody></table></div>
+<p>Calls may be written as <code>f(x)</code> or as methods, <code>x.f()</code>.</p>
+<div class="code-wrap"><pre><code class="lang-dark">rewrite(xs: <span class="tok-type">Slice</span>(<span class="tok-type">$T</span>), f: <span class="tok-kw">fn</span>(<span class="tok-type">T</span>) -&gt; <span class="tok-type">T</span>) {
+    xs.map(f).rev() &lt;=&gt; xs.rev().map(f)
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>A law can be generic, with <code>$T</code> and a <code>where</code> clause, or sit inside an <code>extend</code> block to hold for that type:</p>
+<div class="code-wrap"><pre><code class="lang-dark">rewrite(x: <span class="tok-type">$T</span>) <span class="tok-kw">where</span> <span class="tok-type">Integer</span>(<span class="tok-type">T</span>) { double(x) =&gt; x + x }</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="conditions">Conditions</h2>
+<p>A clause may apply only when something is known. The condition is written after the right side, or before the arrow:</p>
+<div class="code-wrap"><pre><code class="lang-dark">abs(x) =&gt; x <span class="tok-kw">if</span> <span class="tok-type">Range</span>(x).lo &gt;= <span class="tok-num">0</span>
+abs(x) <span class="tok-kw">if</span> <span class="tok-type">Range</span>(x).lo &gt;= <span class="tok-num">0</span> =&gt; x</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="table-wrap"><table><thead><tr><th>Condition</th><th>True when</th></tr></thead><tbody>
+<tr><td><code>Pure(f)</code></td><td>calling it has no effect beyond its result</td></tr>
+<tr><td><code>Const(x)</code></td><td>the value is known while compiling</td></tr>
+<tr><td><code>Unique(x)</code></td><td>nothing else uses the value, so its memory may be reused</td></tr>
+<tr><td><code>Range(x).lo</code>, <code>Range(x).hi</code></td><td>the lowest and highest the value can be</td></tr>
+</tbody></table></div>
+<h2 class="book-heading" id="your-own-facts">Your own facts</h2>
+<p><code>@fact</code> declares a property of your own. It has no body and is never called: laws say where it holds, and other laws ask for it.</p>
+<div class="code-wrap"><pre><code class="lang-dark"><span class="tok-attr">@fact</span> <span class="tok-type">Sorted</span> :: <span class="tok-kw">fn</span>(xs: <span class="tok-type">Slice</span>(<span class="tok-type">i32</span>)) -&gt; <span class="tok-type">bool</span>
+
+rewrite(xs: <span class="tok-type">Slice</span>(<span class="tok-type">i32</span>), k: <span class="tok-type">i32</span>) {
+    <span class="tok-type">Sorted</span>(sorted(xs)) =&gt; <span class="tok-kw">true</span>                        <span class="tok-cmt">// sorting gives a sorted result</span>
+    <span class="tok-type">Sorted</span>(keepPositive(xs)) =&gt; <span class="tok-type">Sorted</span>(xs)            <span class="tok-cmt">// filtering keeps the order</span>
+    sorted(xs) =&gt; xs <span class="tok-kw">if</span> <span class="tok-type">Sorted</span>(xs)                    <span class="tok-cmt">// so do not sort twice</span>
+    contains(xs, k) =&gt; binarySearch(xs, k) <span class="tok-kw">if</span> <span class="tok-type">Sorted</span>(xs)
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>A fact moves with the value, through as many steps as the laws describe. <code>join</code> says how two answers about one value combine: <code>.or</code> (the default), <code>.and</code>, <code>.agree</code> or <code>.intersect</code>.</p>
+<h2 class="book-heading" id="joining-two-computations">Joining two computations</h2>
+<p>Several patterns matched together can share work. Here a sine and a cosine of the same angle become one call:</p>
+<div class="code-wrap"><pre><code class="lang-dark"><span class="tok-attr">@cost</span>(cycles = <span class="tok-num">14</span>)
+<span class="tok-fn">sin</span> :: <span class="tok-kw">fn</span>(x: <span class="tok-type">f64</span>) -&gt; <span class="tok-type">f64</span> { ... }
+<span class="tok-attr">@cost</span>(cycles = <span class="tok-num">14</span>)
+<span class="tok-fn">cos</span> :: <span class="tok-kw">fn</span>(x: <span class="tok-type">f64</span>) -&gt; <span class="tok-type">f64</span> { ... }
+<span class="tok-attr">@cost</span>(cycles = <span class="tok-num">18</span>)
+<span class="tok-fn">sinCos</span> :: <span class="tok-kw">fn</span>(x: <span class="tok-type">f64</span>) -&gt; (<span class="tok-type">f64</span>, <span class="tok-type">f64</span>) { ... }
+
+rewrite(x: <span class="tok-type">f64</span>) {
+    a := sin(x), b := cos(x) =&gt; {
+        p := sinCos(x)
+        a =&gt; p.<span class="tok-num">0</span>
+        b =&gt; p.<span class="tok-num">1</span>
+    }
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="fusing-functions">Fusing functions</h2>
+<p>On the right side, <code>_</code> composes functions, so two passes over data become one:</p>
+<div class="code-wrap"><pre><code class="lang-dark">xs.map(f).map(g) =&gt; xs.map(g(f(_)))</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="laws-in-the-standard-library">Laws in the standard library</h2>
+<p>These are in use without your writing anything:</p>
+<div class="table-wrap"><table><thead><tr><th>Set</th><th>Where</th><th>Example</th></tr></thead><tbody>
+<tr><td><code>iterLaws</code></td><td><code>std.core.iter</code></td><td><code>xs.rev().count()</code> becomes <code>xs.count()</code></td></tr>
+<tr><td><code>algoLaws</code></td><td><code>std.core.algo</code></td><td><code>contains</code> on data known sorted becomes a binary search</td></tr>
+<tr><td>buffer reuse</td><td><code>std.collections.vec</code>, <code>deque</code></td><td><code>map</code> over a vector used once writes into the same memory</td></tr>
+</tbody></table></div>
+<div class="code-wrap"><pre><code class="lang-dark"><span class="tok-fn">algoLaws</span> :: rewrite(xs: <span class="tok-type">Slice</span>(<span class="tok-type">$T</span>), needle: <span class="tok-type">T</span>) {
+    <span class="tok-type">Sorted</span>(assumeSorted(xs)) =&gt; <span class="tok-kw">true</span>
+    contains(xs, needle) =&gt; containsSorted(xs, needle) <span class="tok-kw">if</span> <span class="tok-type">Sorted</span>(xs)
+    find(xs, needle) =&gt; findSorted(xs, needle) <span class="tok-kw">if</span> <span class="tok-type">Sorted</span>(xs)
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>So wrapping data you know is sorted is enough:</p>
+<div class="code-wrap"><pre><code class="lang-dark">found := contains(assumeSorted(xs), <span class="tok-num">27</span>)     <span class="tok-cmt">// a binary search in a release build</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="checking-that-a-law-fired">Checking that a law fired</h2>
+<p>A law that names a function, variable or fact that does not exist is refused:</p>
+<div class="code-wrap"><span class="code-badge" data-kind="error">compile-fail</span><pre><code class="lang-dark"><span class="tok-fn">slow</span> :: <span class="tok-kw">fn</span>(x: <span class="tok-type">i64</span>) -&gt; <span class="tok-type">i64</span> = x
+
+rewrite(x: <span class="tok-type">i64</span>) { slow(x) =&gt; nothing(x) }
+
+<span class="tok-fn">main</span> :: <span class="tok-kw">fn</span>() {}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>A method written after a <code>.</code> is not checked, and nothing reports a law that simply never matches. Test it: make sure the program gives the same answer in both builds, and compare the optimized code (<code>--release -o app --emit-llvm app.ll</code>), or time it.</p>
+
+      </article>
+      <nav class="prev-next" aria-label="Chapter pagination">
+  <a class="pager-card" href="comptime-extend.html"><span class="pager-dir">← Previous</span><span class="pager-label">Extending the language</span></a>
+  <a class="pager-card is-next" href="comptime-code.html"><span class="pager-dir">Next →</span><span class="pager-label">Code as a value</span></a>
+</nav>
+
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    <aside class="toc" aria-label="On this page">
+  <div class="toc-title">On this page</div>
+  <ul class="toc-list">
+    <li><a class="toc-link" href="#when-a-law-applies">When a law applies</a></li>
+    <li><a class="toc-link" href="#writing-laws">Writing laws</a></li>
+    <li><a class="toc-link" href="#conditions">Conditions</a></li>
+    <li><a class="toc-link" href="#your-own-facts">Your own facts</a></li>
+    <li><a class="toc-link" href="#joining-two-computations">Joining two computations</a></li>
+    <li><a class="toc-link" href="#fusing-functions">Fusing functions</a></li>
+    <li><a class="toc-link" href="#laws-in-the-standard-library">Laws in the standard library</a></li>
+    <li><a class="toc-link" href="#checking-that-a-law-fired">Checking that a law fired</a></li>
+  </ul>
+</aside>
+
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

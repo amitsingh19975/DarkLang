@@ -1,0 +1,1456 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>transform — IR operations</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-book">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="ops.html">IR operations</a><span class="crumb-sep">/</span><span class="crumb-current">transform</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="nav-group">
+  <div class="nav-group-title"><a href="ir.html">The IR guide</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="ir-getting-started.html"><span class="nav-link-name">Getting started with DIL</span></a></li>
+    <li><a class="nav-link" href="ir-syntax.html"><span class="nav-link-name">The two syntaxes</span></a></li>
+    <li><a class="nav-link" href="ir-values-and-types.html"><span class="nav-link-name">Values and types</span></a></li>
+    <li><a class="nav-link" href="ir-control-flow.html"><span class="nav-link-name">Control flow</span></a></li>
+    <li><a class="nav-link" href="ir-memory.html"><span class="nav-link-name">Memory</span></a></li>
+    <li><a class="nav-link" href="ir-attributes.html"><span class="nav-link-name">Attributes with a meaning</span></a></li>
+    <li><a class="nav-link" href="ir-passes.html"><span class="nav-link-name">Passes and pipelines</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="irref.html">IR reference</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="irref-overview.html"><span class="nav-link-name">DIL language reference</span></a></li>
+    <li><a class="nav-link" href="irref-lexical.html"><span class="nav-link-name">Lexical structure</span></a></li>
+    <li><a class="nav-link" href="irref-types.html"><span class="nav-link-name">Types</span></a></li>
+    <li><a class="nav-link" href="irref-attributes.html"><span class="nav-link-name">Attributes</span></a></li>
+    <li><a class="nav-link" href="irref-aliases.html"><span class="nav-link-name">Aliases</span></a></li>
+    <li><a class="nav-link" href="irref-operations.html"><span class="nav-link-name">Operations</span></a></li>
+    <li><a class="nav-link" href="irref-grammar.html"><span class="nav-link-name">Grammar</span></a></li>
+    <li><a class="nav-link" href="irref-affine.html"><span class="nav-link-name">Affine maps and sets</span></a></li>
+    <li><a class="nav-link" href="irref-panics.html"><span class="nav-link-name">Panics, format strings and capture tables</span></a></li>
+    <li><a class="nav-link" href="irref-generics.html"><span class="nav-link-name">Generics (rewrite)</span></a></li>
+    <li><a class="nav-link" href="irref-asm.html"><span class="nav-link-name">Inline assembly</span></a></li>
+    <li><a class="nav-link" href="irref-gpu.html"><span class="nav-link-name">GPU kernels</span></a></li>
+    <li><a class="nav-link" href="irref-stdlib.html"><span class="nav-link-name">The first dialects: <code>arith</code> and <code>func</code></span></a></li>
+    <li><a class="nav-link" href="irref-verify.html"><span class="nav-link-name">Checking and the standard pipeline</span></a></li>
+    <li><a class="nav-link" href="irref-verification.html"><span class="nav-link-name">Verification (design; phases 0 to 2 built, phase 3 started)</span></a></li>
+    <li><a class="nav-link" href="irref-declarative.html"><span class="nav-link-name">Declarative op descriptions</span></a></li>
+    <li><a class="nav-link" href="irref-dialects.html"><span class="nav-link-name">Writing a dialect</span></a></li>
+    <li><a class="nav-link" href="irref-builder.html"><span class="nav-link-name">The builder</span></a></li>
+    <li><a class="nav-link" href="irref-converter.html"><span class="nav-link-name">From text to IR: the converter</span></a></li>
+    <li><a class="nav-link" href="irref-recovery.html"><span class="nav-link-name">Error recovery</span></a></li>
+    <li><a class="nav-link" href="irref-testing.html"><span class="nav-link-name">Testing</span></a></li>
+    <li><a class="nav-link" href="irref-vm.html"><span class="nav-link-name">The VM</span></a></li>
+    <li><a class="nav-link" href="irref-jit.html"><span class="nav-link-name">The JIT</span></a></li>
+    <li><a class="nav-link" href="irref-differences.html"><span class="nav-link-name">Differences from MLIR, planned work, limits</span></a></li>
+    <li><a class="nav-link" href="irref-leftovers.html"><span class="nav-link-name">Leftovers: known limitations and caveats</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="ops.html">IR operations</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="op-acc.html"><span class="nav-link-name">acc</span></a></li>
+    <li><a class="nav-link" href="op-affine.html"><span class="nav-link-name">affine</span></a></li>
+    <li><a class="nav-link" href="op-amdgpu.html"><span class="nav-link-name">amdgpu</span></a></li>
+    <li><a class="nav-link" href="op-arith.html"><span class="nav-link-name">arith</span></a></li>
+    <li><a class="nav-link" href="op-arm_neon.html"><span class="nav-link-name">arm_neon</span></a></li>
+    <li><a class="nav-link" href="op-arm_sme.html"><span class="nav-link-name">arm_sme</span></a></li>
+    <li><a class="nav-link" href="op-arm_sve.html"><span class="nav-link-name">arm_sve</span></a></li>
+    <li><a class="nav-link" href="op-array.html"><span class="nav-link-name">array</span></a></li>
+    <li><a class="nav-link" href="op-asm.html"><span class="nav-link-name">asm</span></a></li>
+    <li><a class="nav-link" href="op-async.html"><span class="nav-link-name">async</span></a></li>
+    <li><a class="nav-link" href="op-bufferization.html"><span class="nav-link-name">bufferization</span></a></li>
+    <li><a class="nav-link" href="op-builtin.html"><span class="nav-link-name">builtin</span></a></li>
+    <li><a class="nav-link" href="op-cf.html"><span class="nav-link-name">cf</span></a></li>
+    <li><a class="nav-link" href="op-complex.html"><span class="nav-link-name">complex</span></a></li>
+    <li><a class="nav-link" href="op-contract.html"><span class="nav-link-name">contract</span></a></li>
+    <li><a class="nav-link" href="op-coro.html"><span class="nav-link-name">coro</span></a></li>
+    <li><a class="nav-link" href="op-dyn.html"><span class="nav-link-name">dyn</span></a></li>
+    <li><a class="nav-link" href="op-emitc.html"><span class="nav-link-name">emitc</span></a></li>
+    <li><a class="nav-link" href="op-func.html"><span class="nav-link-name">func</span></a></li>
+    <li><a class="nav-link" href="op-gen.html"><span class="nav-link-name">gen</span></a></li>
+    <li><a class="nav-link" href="op-gpu.html"><span class="nav-link-name">gpu</span></a></li>
+    <li><a class="nav-link" href="op-index.html"><span class="nav-link-name">index</span></a></li>
+    <li><a class="nav-link" href="op-irdl.html"><span class="nav-link-name">irdl</span></a></li>
+    <li><a class="nav-link" href="op-layout.html"><span class="nav-link-name">layout</span></a></li>
+    <li><a class="nav-link" href="op-linalg.html"><span class="nav-link-name">linalg</span></a></li>
+    <li><a class="nav-link" href="op-llvm.html"><span class="nav-link-name">llvm</span></a></li>
+    <li><a class="nav-link" href="op-math.html"><span class="nav-link-name">math</span></a></li>
+    <li><a class="nav-link" href="op-memref.html"><span class="nav-link-name">memref</span></a></li>
+    <li><a class="nav-link" href="op-mpi.html"><span class="nav-link-name">mpi</span></a></li>
+    <li><a class="nav-link" href="op-nvgpu.html"><span class="nav-link-name">nvgpu</span></a></li>
+    <li><a class="nav-link" href="op-nvvm.html"><span class="nav-link-name">nvvm</span></a></li>
+    <li><a class="nav-link" href="op-omp.html"><span class="nav-link-name">omp</span></a></li>
+    <li><a class="nav-link" href="op-pdl.html"><span class="nav-link-name">pdl</span></a></li>
+    <li><a class="nav-link" href="op-pdl_interp.html"><span class="nav-link-name">pdl_interp</span></a></li>
+    <li><a class="nav-link" href="op-quant.html"><span class="nav-link-name">quant</span></a></li>
+    <li><a class="nav-link" href="op-rewrite.html"><span class="nav-link-name">rewrite</span></a></li>
+    <li><a class="nav-link" href="op-rocdl.html"><span class="nav-link-name">rocdl</span></a></li>
+    <li><a class="nav-link" href="op-scf.html"><span class="nav-link-name">scf</span></a></li>
+    <li><a class="nav-link" href="op-shape.html"><span class="nav-link-name">shape</span></a></li>
+    <li><a class="nav-link" href="op-shard.html"><span class="nav-link-name">shard</span></a></li>
+    <li><a class="nav-link" href="op-smt.html"><span class="nav-link-name">smt</span></a></li>
+    <li><a class="nav-link" href="op-sparse_tensor.html"><span class="nav-link-name">sparse_tensor</span></a></li>
+    <li><a class="nav-link" href="op-spirv.html"><span class="nav-link-name">spirv</span></a></li>
+    <li><a class="nav-link" href="op-struct.html"><span class="nav-link-name">struct</span></a></li>
+    <li><a class="nav-link" href="op-target.html"><span class="nav-link-name">target</span></a></li>
+    <li><a class="nav-link" href="op-tensor.html"><span class="nav-link-name">tensor</span></a></li>
+    <li><a class="nav-link" href="op-tosa.html"><span class="nav-link-name">tosa</span></a></li>
+    <li><a class="nav-link is-active" href="op-transform.html"><span class="nav-link-name">transform</span></a></li>
+    <li><a class="nav-link" href="op-type.html"><span class="nav-link-name">type</span></a></li>
+    <li><a class="nav-link" href="op-ub.html"><span class="nav-link-name">ub</span></a></li>
+    <li><a class="nav-link" href="op-vcix.html"><span class="nav-link-name">vcix</span></a></li>
+    <li><a class="nav-link" href="op-vector.html"><span class="nav-link-name">vector</span></a></li>
+    <li><a class="nav-link" href="op-wasmssa.html"><span class="nav-link-name">wasmssa</span></a></li>
+    <li><a class="nav-link" href="op-x86.html"><span class="nav-link-name">x86</span></a></li>
+    <li><a class="nav-link" href="op-xegpu.html"><span class="nav-link-name">xegpu</span></a></li>
+    <li><a class="nav-link" href="op-xevm.html"><span class="nav-link-name">xevm</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="book.html">The language →</a></div>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">IR operations</div>
+<h1>transform</h1>
+<p>Operations that describe how to transform other IR (a compiler schedule written as IR), mirrored from MLIR.</p>
+<p>225 operations.</p>
+<h2 class="book-heading" id="transform-affine-simplify-bounded-affine-ops">transform.affine.simplify_bounded_affine_ops</h2>
+<p>Operands: <code>target,bounded_values*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.affine.simplify_bounded_affine_ops&quot;</span>(%target, %bounded_values*) : (type-of-target, type-of-bounded_values*) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-affine-simplify-min-max-affine-ops">transform.affine.simplify_min_max_affine_ops</h2>
+<p>Operands: <code>target</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.affine.simplify_min_max_affine_ops&quot;</span>(%target) : (type-of-target) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-affine-super-vectorize">transform.affine.super_vectorize</h2>
+<p>Operands: <code>target</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.affine.super_vectorize&quot;</span>(%target) : (type-of-target) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-alternatives">transform.alternatives</h2>
+<p>Operands: <code>scope</code></p>
+<p>Results: <code>results*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%results* = <span class="tok-str">&quot;transform.alternatives&quot;</span>(%scope) : (type-of-scope) -&gt; (type-of-results*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: isolated from above.</p>
+<h2 class="book-heading" id="transform-annotate">transform.annotate</h2>
+<p>Operands: <code>target,param</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.annotate&quot;</span>(%target, %param) : (type-of-target, type-of-param) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-conversion-patterns">transform.apply_conversion_patterns</h2>
+<p>Operands: <code>target</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_conversion_patterns&quot;</span>(%target) : (type-of-target) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-conversion-patterns-dialect-to-llvm">transform.apply_conversion_patterns.dialect_to_llvm</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_conversion_patterns.dialect_to_llvm&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-conversion-patterns-func-func-to-llvm">transform.apply_conversion_patterns.func.func_to_llvm</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_conversion_patterns.func.func_to_llvm&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-conversion-patterns-gpu-gpu-subgroup-reduce-to-nvvm">transform.apply_conversion_patterns.gpu.gpu_subgroup_reduce_to_nvvm</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_conversion_patterns.gpu.gpu_subgroup_reduce_to_nvvm&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-conversion-patterns-gpu-gpu-to-nvvm">transform.apply_conversion_patterns.gpu.gpu_to_nvvm</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_conversion_patterns.gpu.gpu_to_nvvm&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-conversion-patterns-gpu-gpu-to-rocdl">transform.apply_conversion_patterns.gpu.gpu_to_rocdl</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_conversion_patterns.gpu.gpu_to_rocdl&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-conversion-patterns-gpu-gpu-wmma-to-nvvm">transform.apply_conversion_patterns.gpu.gpu_wmma_to_nvvm</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_conversion_patterns.gpu.gpu_wmma_to_nvvm&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-conversion-patterns-memref-memref-to-llvm-type-converter">transform.apply_conversion_patterns.memref.memref_to_llvm_type_converter</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_conversion_patterns.memref.memref_to_llvm_type_converter&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-conversion-patterns-scf-scf-to-control-flow">transform.apply_conversion_patterns.scf.scf_to_control_flow</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_conversion_patterns.scf.scf_to_control_flow&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-conversion-patterns-scf-structural-conversions">transform.apply_conversion_patterns.scf.structural_conversions</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_conversion_patterns.scf.structural_conversions&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-conversion-patterns-vector-linearize">transform.apply_conversion_patterns.vector.linearize</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_conversion_patterns.vector.linearize&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-conversion-patterns-vector-linearize-type-converter">transform.apply_conversion_patterns.vector.linearize_type_converter</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_conversion_patterns.vector.linearize_type_converter&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-conversion-patterns-vector-vector-to-llvm">transform.apply_conversion_patterns.vector.vector_to_llvm</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_conversion_patterns.vector.vector_to_llvm&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-cse">transform.apply_cse</h2>
+<p>Operands: <code>target</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_cse&quot;</span>(%target) : (type-of-target) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-dce">transform.apply_dce</h2>
+<p>Operands: <code>target</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_dce&quot;</span>(%target) : (type-of-target) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-licm">transform.apply_licm</h2>
+<p>Operands: <code>target</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_licm&quot;</span>(%target) : (type-of-target) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-patterns">transform.apply_patterns</h2>
+<p>Operands: <code>target</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_patterns&quot;</span>(%target) : (type-of-target) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-patterns-arm-neon-vector-contract-to-bfmmla">transform.apply_patterns.arm_neon.vector_contract_to_bfmmla</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_patterns.arm_neon.vector_contract_to_bfmmla&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-patterns-arm-neon-vector-contract-to-i8mm">transform.apply_patterns.arm_neon.vector_contract_to_i8mm</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_patterns.arm_neon.vector_contract_to_i8mm&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-patterns-arm-sve-vector-contract-to-bfmmla">transform.apply_patterns.arm_sve.vector_contract_to_bfmmla</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_patterns.arm_sve.vector_contract_to_bfmmla&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-patterns-arm-sve-vector-contract-to-i8mm">transform.apply_patterns.arm_sve.vector_contract_to_i8mm</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_patterns.arm_sve.vector_contract_to_i8mm&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-patterns-canonicalization">transform.apply_patterns.canonicalization</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_patterns.canonicalization&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-patterns-gpu-eliminate-barriers">transform.apply_patterns.gpu.eliminate_barriers</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_patterns.gpu.eliminate_barriers&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-patterns-gpu-gpu-rewrite-patterns">transform.apply_patterns.gpu.gpu_rewrite_patterns</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_patterns.gpu.gpu_rewrite_patterns&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-patterns-gpu-gpu-shuffle-to-amdgpu">transform.apply_patterns.gpu.gpu_shuffle_to_amdgpu</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_patterns.gpu.gpu_shuffle_to_amdgpu&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-patterns-gpu-unroll-vectors-subgroup-mma">transform.apply_patterns.gpu.unroll_vectors_subgroup_mma</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_patterns.gpu.unroll_vectors_subgroup_mma&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-patterns-linalg-data-layout-propagation">transform.apply_patterns.linalg.data_layout_propagation</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_patterns.linalg.data_layout_propagation&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-patterns-linalg-decompose-pack-unpack">transform.apply_patterns.linalg.decompose_pack_unpack</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_patterns.linalg.decompose_pack_unpack&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-patterns-linalg-decompose-pad">transform.apply_patterns.linalg.decompose_pad</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_patterns.linalg.decompose_pad&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-patterns-linalg-erase-unnecessary-inputs">transform.apply_patterns.linalg.erase_unnecessary_inputs</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_patterns.linalg.erase_unnecessary_inputs&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-patterns-linalg-erase-unused-operands-and-results">transform.apply_patterns.linalg.erase_unused_operands_and_results</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_patterns.linalg.erase_unused_operands_and_results&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-patterns-linalg-extract-slice-sinking">transform.apply_patterns.linalg.extract_slice_sinking</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_patterns.linalg.extract_slice_sinking&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-patterns-linalg-fold-add-into-dest">transform.apply_patterns.linalg.fold_add_into_dest</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_patterns.linalg.fold_add_into_dest&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-patterns-linalg-fold-pack-unpack-into-empty">transform.apply_patterns.linalg.fold_pack_unpack_into_empty</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_patterns.linalg.fold_pack_unpack_into_empty&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-patterns-linalg-fold-reshape-ops-by-expansion">transform.apply_patterns.linalg.fold_reshape_ops_by_expansion</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_patterns.linalg.fold_reshape_ops_by_expansion&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-patterns-linalg-fold-unit-extent-dims-via-reshapes">transform.apply_patterns.linalg.fold_unit_extent_dims_via_reshapes</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_patterns.linalg.fold_unit_extent_dims_via_reshapes&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-patterns-linalg-fold-unit-extent-dims-via-slices">transform.apply_patterns.linalg.fold_unit_extent_dims_via_slices</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_patterns.linalg.fold_unit_extent_dims_via_slices&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-patterns-linalg-pad-vectorization">transform.apply_patterns.linalg.pad_vectorization</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_patterns.linalg.pad_vectorization&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-patterns-linalg-swap-extract-slice-with-fill">transform.apply_patterns.linalg.swap_extract_slice_with_fill</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_patterns.linalg.swap_extract_slice_with_fill&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-patterns-linalg-tiling-canonicalization">transform.apply_patterns.linalg.tiling_canonicalization</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_patterns.linalg.tiling_canonicalization&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-patterns-memref-alloc-to-alloca">transform.apply_patterns.memref.alloc_to_alloca</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_patterns.memref.alloc_to_alloca&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-patterns-memref-expand-ops">transform.apply_patterns.memref.expand_ops</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_patterns.memref.expand_ops&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-patterns-memref-expand-strided-metadata">transform.apply_patterns.memref.expand_strided_metadata</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_patterns.memref.expand_strided_metadata&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-patterns-memref-extract-address-computations">transform.apply_patterns.memref.extract_address_computations</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_patterns.memref.extract_address_computations&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-patterns-memref-fold-memref-alias-ops">transform.apply_patterns.memref.fold_memref_alias_ops</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_patterns.memref.fold_memref_alias_ops&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-patterns-memref-resolve-ranked-shaped-type-result-dims">transform.apply_patterns.memref.resolve_ranked_shaped_type_result_dims</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_patterns.memref.resolve_ranked_shaped_type_result_dims&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-patterns-scf-for-loop-canonicalization">transform.apply_patterns.scf.for_loop_canonicalization</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_patterns.scf.for_loop_canonicalization&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-patterns-tensor-bubble-up-extract-slice">transform.apply_patterns.tensor.bubble_up_extract_slice</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_patterns.tensor.bubble_up_extract_slice&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-patterns-tensor-decompose-concat">transform.apply_patterns.tensor.decompose_concat</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_patterns.tensor.decompose_concat&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-patterns-tensor-drop-redundant-insert-slice-rank-expansion">transform.apply_patterns.tensor.drop_redundant_insert_slice_rank_expansion</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_patterns.tensor.drop_redundant_insert_slice_rank_expansion&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-patterns-tensor-fold-into-pack-and-unpack">transform.apply_patterns.tensor.fold_into_pack_and_unpack</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_patterns.tensor.fold_into_pack_and_unpack&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-patterns-tensor-fold-tensor-empty">transform.apply_patterns.tensor.fold_tensor_empty</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_patterns.tensor.fold_tensor_empty&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-patterns-tensor-fold-tensor-subset-ops">transform.apply_patterns.tensor.fold_tensor_subset_ops</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_patterns.tensor.fold_tensor_subset_ops&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-patterns-tensor-fold-tensor-subset-ops-into-vector-transfers">transform.apply_patterns.tensor.fold_tensor_subset_ops_into_vector_transfers</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_patterns.tensor.fold_tensor_subset_ops_into_vector_transfers&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-patterns-tensor-merge-consecutive-insert-extract-slice">transform.apply_patterns.tensor.merge_consecutive_insert_extract_slice</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_patterns.tensor.merge_consecutive_insert_extract_slice&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-patterns-tensor-reassociative-reshape-folding">transform.apply_patterns.tensor.reassociative_reshape_folding</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_patterns.tensor.reassociative_reshape_folding&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-patterns-tensor-rewrite-as-constant">transform.apply_patterns.tensor.rewrite_as_constant</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_patterns.tensor.rewrite_as_constant&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-patterns-vector-cast-away-vector-leading-one-dim">transform.apply_patterns.vector.cast_away_vector_leading_one_dim</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_patterns.vector.cast_away_vector_leading_one_dim&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-patterns-vector-drop-inner-most-unit-dims-from-xfer-ops">transform.apply_patterns.vector.drop_inner_most_unit_dims_from_xfer_ops</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_patterns.vector.drop_inner_most_unit_dims_from_xfer_ops&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-patterns-vector-drop-unit-dims-with-shape-cast">transform.apply_patterns.vector.drop_unit_dims_with_shape_cast</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_patterns.vector.drop_unit_dims_with_shape_cast&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-patterns-vector-elementwise-to-vector">transform.apply_patterns.vector.elementwise_to_vector</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_patterns.vector.elementwise_to_vector&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-patterns-vector-flatten-vector-transfer-ops">transform.apply_patterns.vector.flatten_vector_transfer_ops</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_patterns.vector.flatten_vector_transfer_ops&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-patterns-vector-fold-arith-extension">transform.apply_patterns.vector.fold_arith_extension</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_patterns.vector.fold_arith_extension&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-patterns-vector-interleave-and-deinterleave-to-shuffle">transform.apply_patterns.vector.interleave_and_deinterleave_to_shuffle</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_patterns.vector.interleave_and_deinterleave_to_shuffle&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-patterns-vector-lower-bitcast">transform.apply_patterns.vector.lower_bitcast</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_patterns.vector.lower_bitcast&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-patterns-vector-lower-broadcast">transform.apply_patterns.vector.lower_broadcast</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_patterns.vector.lower_broadcast&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-patterns-vector-lower-contraction">transform.apply_patterns.vector.lower_contraction</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_patterns.vector.lower_contraction&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-patterns-vector-lower-create-mask">transform.apply_patterns.vector.lower_create_mask</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_patterns.vector.lower_create_mask&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-patterns-vector-lower-gather">transform.apply_patterns.vector.lower_gather</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_patterns.vector.lower_gather&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-patterns-vector-lower-interleave">transform.apply_patterns.vector.lower_interleave</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_patterns.vector.lower_interleave&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-patterns-vector-lower-masked-transfers">transform.apply_patterns.vector.lower_masked_transfers</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_patterns.vector.lower_masked_transfers&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-patterns-vector-lower-masks">transform.apply_patterns.vector.lower_masks</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_patterns.vector.lower_masks&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-patterns-vector-lower-outerproduct">transform.apply_patterns.vector.lower_outerproduct</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_patterns.vector.lower_outerproduct&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-patterns-vector-lower-scan">transform.apply_patterns.vector.lower_scan</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_patterns.vector.lower_scan&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-patterns-vector-lower-shape-cast">transform.apply_patterns.vector.lower_shape_cast</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_patterns.vector.lower_shape_cast&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-patterns-vector-lower-step">transform.apply_patterns.vector.lower_step</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_patterns.vector.lower_step&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-patterns-vector-lower-transfer">transform.apply_patterns.vector.lower_transfer</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_patterns.vector.lower_transfer&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-patterns-vector-lower-transpose">transform.apply_patterns.vector.lower_transpose</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_patterns.vector.lower_transpose&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-patterns-vector-materialize-masks">transform.apply_patterns.vector.materialize_masks</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_patterns.vector.materialize_masks&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-patterns-vector-multi-reduction-flattening">transform.apply_patterns.vector.multi_reduction_flattening</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_patterns.vector.multi_reduction_flattening&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-patterns-vector-multi-reduction-unrolling">transform.apply_patterns.vector.multi_reduction_unrolling</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_patterns.vector.multi_reduction_unrolling&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-patterns-vector-rank-reducing-subview-patterns">transform.apply_patterns.vector.rank_reducing_subview_patterns</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_patterns.vector.rank_reducing_subview_patterns&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-patterns-vector-reduction-to-contract">transform.apply_patterns.vector.reduction_to_contract</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_patterns.vector.reduction_to_contract&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-patterns-vector-reorder-multi-reduction-dims">transform.apply_patterns.vector.reorder_multi_reduction_dims</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_patterns.vector.reorder_multi_reduction_dims&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-patterns-vector-rewrite-narrow-types">transform.apply_patterns.vector.rewrite_narrow_types</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_patterns.vector.rewrite_narrow_types&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-patterns-vector-sink-mem-ops">transform.apply_patterns.vector.sink_mem_ops</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_patterns.vector.sink_mem_ops&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-patterns-vector-sink-ops">transform.apply_patterns.vector.sink_ops</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_patterns.vector.sink_ops&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-patterns-vector-split-transfer-full-partial">transform.apply_patterns.vector.split_transfer_full_partial</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_patterns.vector.split_transfer_full_partial&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-patterns-vector-transfer-permutation-patterns">transform.apply_patterns.vector.transfer_permutation_patterns</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_patterns.vector.transfer_permutation_patterns&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-patterns-vector-transfer-to-scf">transform.apply_patterns.vector.transfer_to_scf</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_patterns.vector.transfer_to_scf&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-patterns-vector-unroll-contract">transform.apply_patterns.vector.unroll_contract</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_patterns.vector.unroll_contract&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-patterns-vector-unroll-from-elements">transform.apply_patterns.vector.unroll_from_elements</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_patterns.vector.unroll_from_elements&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-patterns-vector-unroll-to-elements">transform.apply_patterns.vector.unroll_to_elements</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.apply_patterns.vector.unroll_to_elements&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-apply-registered-pass">transform.apply_registered_pass</h2>
+<p>Operands: <code>target,dynamic_options*</code></p>
+<p>Results: <code>result</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result = <span class="tok-str">&quot;transform.apply_registered_pass&quot;</span>(%target, %dynamic_options*) : (type-of-target, type-of-dynamic_options*) -&gt; (type-of-result)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-bufferization-buffer-loop-hoisting">transform.bufferization.buffer_loop_hoisting</h2>
+<p>Operands: <code>target</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.bufferization.buffer_loop_hoisting&quot;</span>(%target) : (type-of-target) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-bufferization-eliminate-empty-tensors">transform.bufferization.eliminate_empty_tensors</h2>
+<p>Operands: <code>target</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.bufferization.eliminate_empty_tensors&quot;</span>(%target) : (type-of-target) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-bufferization-empty-tensor-to-alloc-tensor">transform.bufferization.empty_tensor_to_alloc_tensor</h2>
+<p>Operands: <code>target</code></p>
+<p>Results: <code>transformed</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%transformed = <span class="tok-str">&quot;transform.bufferization.empty_tensor_to_alloc_tensor&quot;</span>(%target) : (type-of-target) -&gt; (type-of-transformed)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-bufferization-one-shot-bufferize">transform.bufferization.one_shot_bufferize</h2>
+<p>Operands: <code>target</code></p>
+<p>Results: <code>transformed</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%transformed = <span class="tok-str">&quot;transform.bufferization.one_shot_bufferize&quot;</span>(%target) : (type-of-target) -&gt; (type-of-transformed)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-cast">transform.cast</h2>
+<p>Operands: <code>input</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;transform.cast&quot;</span>(%input) : (type-of-input) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-collect-matching">transform.collect_matching</h2>
+<p>Operands: <code>root</code></p>
+<p>Results: <code>results*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%results* = <span class="tok-str">&quot;transform.collect_matching&quot;</span>(%root) : (type-of-root) -&gt; (type-of-results*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-debug-emit-param-as-remark">transform.debug.emit_param_as_remark</h2>
+<p>Operands: <code>param,anchor</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.debug.emit_param_as_remark&quot;</span>(%param, %anchor) : (type-of-param, type-of-anchor) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-debug-emit-remark-at">transform.debug.emit_remark_at</h2>
+<p>Operands: <code>at</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.debug.emit_remark_at&quot;</span>(%at) : (type-of-at) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-dlti-query">transform.dlti.query</h2>
+<p>Operands: <code>target</code></p>
+<p>Results: <code>associated_attr</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%associated_attr = <span class="tok-str">&quot;transform.dlti.query&quot;</span>(%target) : (type-of-target) -&gt; (type-of-associated_attr)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-foreach">transform.foreach</h2>
+<p>Operands: <code>targets*</code></p>
+<p>Results: <code>results*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%results* = <span class="tok-str">&quot;transform.foreach&quot;</span>(%targets*) : (type-of-targets*) -&gt; (type-of-results*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-foreach-match">transform.foreach_match</h2>
+<p>Operands: <code>root,forwarded_inputs*</code></p>
+<p>Results: <code>updated,forwarded_outputs*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%updated, %forwarded_outputs* = <span class="tok-str">&quot;transform.foreach_match&quot;</span>(%root, %forwarded_inputs*) : (type-of-root, type-of-forwarded_inputs*) -&gt; (type-of-updated, type-of-forwarded_outputs*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-func-cast-and-call">transform.func.cast_and_call</h2>
+<p>Operands: <code>insertion_point,inputs,outputs,function</code></p>
+<p>Results: <code>result</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result = <span class="tok-str">&quot;transform.func.cast_and_call&quot;</span>(%insertion_point, %inputs, %outputs, %function) : (type-of-insertion_point, type-of-inputs, type-of-outputs, type-of-function) -&gt; (type-of-result)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-func-deduplicate-func-args">transform.func.deduplicate_func_args</h2>
+<p>Operands: <code>module</code></p>
+<p>Results: <code>transformed_module,transformed_function</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%transformed_module, %transformed_function = <span class="tok-str">&quot;transform.func.deduplicate_func_args&quot;</span>(%module) : (type-of-module) -&gt; (type-of-transformed_module, type-of-transformed_function)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-func-replace-func-signature">transform.func.replace_func_signature</h2>
+<p>Operands: <code>module</code></p>
+<p>Results: <code>transformed_module,transformed_function</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%transformed_module, %transformed_function = <span class="tok-str">&quot;transform.func.replace_func_signature&quot;</span>(%module) : (type-of-module) -&gt; (type-of-transformed_module, type-of-transformed_function)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-get-consumers-of-result">transform.get_consumers_of_result</h2>
+<p>Operands: <code>target</code></p>
+<p>Results: <code>consumers</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%consumers = <span class="tok-str">&quot;transform.get_consumers_of_result&quot;</span>(%target) : (type-of-target) -&gt; (type-of-consumers)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-get-defining-op">transform.get_defining_op</h2>
+<p>Operands: <code>target</code></p>
+<p>Results: <code>result</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result = <span class="tok-str">&quot;transform.get_defining_op&quot;</span>(%target) : (type-of-target) -&gt; (type-of-result)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-get-operand">transform.get_operand</h2>
+<p>Operands: <code>target</code></p>
+<p>Results: <code>result</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result = <span class="tok-str">&quot;transform.get_operand&quot;</span>(%target) : (type-of-target) -&gt; (type-of-result)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-get-parent-op">transform.get_parent_op</h2>
+<p>Operands: <code>target</code></p>
+<p>Results: <code>parent</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%parent = <span class="tok-str">&quot;transform.get_parent_op&quot;</span>(%target) : (type-of-target) -&gt; (type-of-parent)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-get-producer-of-operand">transform.get_producer_of_operand</h2>
+<p>Operands: <code>target</code></p>
+<p>Results: <code>producer</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%producer = <span class="tok-str">&quot;transform.get_producer_of_operand&quot;</span>(%target) : (type-of-target) -&gt; (type-of-producer)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-get-result">transform.get_result</h2>
+<p>Operands: <code>target</code></p>
+<p>Results: <code>result</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result = <span class="tok-str">&quot;transform.get_result&quot;</span>(%target) : (type-of-target) -&gt; (type-of-result)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-get-type">transform.get_type</h2>
+<p>Operands: <code>value</code></p>
+<p>Results: <code>type_param</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%type_param = <span class="tok-str">&quot;transform.get_type&quot;</span>(%value) : (type-of-value) -&gt; (type-of-type_param)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-gpu-map-forall-to-blocks">transform.gpu.map_forall_to_blocks</h2>
+<p>Operands: <code>target</code></p>
+<p>Results: <code>result</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result = <span class="tok-str">&quot;transform.gpu.map_forall_to_blocks&quot;</span>(%target) : (type-of-target) -&gt; (type-of-result)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-gpu-map-nested-forall-to-threads">transform.gpu.map_nested_forall_to_threads</h2>
+<p>Operands: <code>target</code></p>
+<p>Results: <code>result</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result = <span class="tok-str">&quot;transform.gpu.map_nested_forall_to_threads&quot;</span>(%target) : (type-of-target) -&gt; (type-of-result)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-include">transform.include</h2>
+<p>Operands: <code>operands*</code></p>
+<p>Results: <code>results*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%results* = <span class="tok-str">&quot;transform.include&quot;</span>(%operands*) : (type-of-operands*) -&gt; (type-of-results*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-irdl-collect-matching">transform.irdl.collect_matching</h2>
+<p>Operands: <code>root</code></p>
+<p>Results: <code>matched</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%matched = <span class="tok-str">&quot;transform.irdl.collect_matching&quot;</span>(%root) : (type-of-root) -&gt; (type-of-matched)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-loop-coalesce">transform.loop.coalesce</h2>
+<p>Operands: <code>target</code></p>
+<p>Results: <code>transformed</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%transformed = <span class="tok-str">&quot;transform.loop.coalesce&quot;</span>(%target) : (type-of-target) -&gt; (type-of-transformed)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-loop-coalesce-nested">transform.loop.coalesce_nested</h2>
+<p>Operands: <code>target</code></p>
+<p>Results: <code>transformed</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%transformed = <span class="tok-str">&quot;transform.loop.coalesce_nested&quot;</span>(%target) : (type-of-target) -&gt; (type-of-transformed)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-loop-forall-to-for">transform.loop.forall_to_for</h2>
+<p>Operands: <code>target</code></p>
+<p>Results: <code>transformed*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%transformed* = <span class="tok-str">&quot;transform.loop.forall_to_for&quot;</span>(%target) : (type-of-target) -&gt; (type-of-transformed*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-loop-forall-to-parallel">transform.loop.forall_to_parallel</h2>
+<p>Operands: <code>target</code></p>
+<p>Results: <code>transformed*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%transformed* = <span class="tok-str">&quot;transform.loop.forall_to_parallel&quot;</span>(%target) : (type-of-target) -&gt; (type-of-transformed*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-loop-fuse-sibling">transform.loop.fuse_sibling</h2>
+<p>Operands: <code>target,source</code></p>
+<p>Results: <code>fused_loop</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%fused_loop = <span class="tok-str">&quot;transform.loop.fuse_sibling&quot;</span>(%target, %source) : (type-of-target, type-of-source) -&gt; (type-of-fused_loop)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-loop-hoist-loop-invariant-subsets">transform.loop.hoist_loop_invariant_subsets</h2>
+<p>Operands: <code>target</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.loop.hoist_loop_invariant_subsets&quot;</span>(%target) : (type-of-target) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-loop-outline">transform.loop.outline</h2>
+<p>Operands: <code>target</code></p>
+<p>Results: <code>function,call</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%function, %call = <span class="tok-str">&quot;transform.loop.outline&quot;</span>(%target) : (type-of-target) -&gt; (type-of-function, type-of-call)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-loop-parallel-for-to-nested-fors">transform.loop.parallel_for_to_nested_fors</h2>
+<p>Operands: <code>target</code></p>
+<p>Results: <code>transformed*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%transformed* = <span class="tok-str">&quot;transform.loop.parallel_for_to_nested_fors&quot;</span>(%target) : (type-of-target) -&gt; (type-of-transformed*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-loop-peel">transform.loop.peel</h2>
+<p>Operands: <code>target</code></p>
+<p>Results: <code>peeled_loop,remainder_loop</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%peeled_loop, %remainder_loop = <span class="tok-str">&quot;transform.loop.peel&quot;</span>(%target) : (type-of-target) -&gt; (type-of-peeled_loop, type-of-remainder_loop)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-loop-pipeline">transform.loop.pipeline</h2>
+<p>Operands: <code>target</code></p>
+<p>Results: <code>transformed</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%transformed = <span class="tok-str">&quot;transform.loop.pipeline&quot;</span>(%target) : (type-of-target) -&gt; (type-of-transformed)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-loop-promote-if-one-iteration">transform.loop.promote_if_one_iteration</h2>
+<p>Operands: <code>target</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.loop.promote_if_one_iteration&quot;</span>(%target) : (type-of-target) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-loop-unroll">transform.loop.unroll</h2>
+<p>Operands: <code>target</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.loop.unroll&quot;</span>(%target) : (type-of-target) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-loop-unroll-and-jam">transform.loop.unroll_and_jam</h2>
+<p>Operands: <code>target</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.loop.unroll_and_jam&quot;</span>(%target) : (type-of-target) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-loop-unroll-full">transform.loop.unroll_full</h2>
+<p>Operands: <code>target</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.loop.unroll_full&quot;</span>(%target) : (type-of-target) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-match-operation-empty">transform.match.operation_empty</h2>
+<p>Operands: <code>operand_handle</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.match.operation_empty&quot;</span>(%operand_handle) : (type-of-operand_handle) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-match-operation-name">transform.match.operation_name</h2>
+<p>Operands: <code>operand_handle</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.match.operation_name&quot;</span>(%operand_handle) : (type-of-operand_handle) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-match-param-cmpi">transform.match.param.cmpi</h2>
+<p>Operands: <code>param,reference</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.match.param.cmpi&quot;</span>(%param, %reference) : (type-of-param, type-of-reference) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-match-structured">transform.match.structured</h2>
+<p>Operands: <code>current</code></p>
+<p>Results: <code>outputs*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%outputs* = <span class="tok-str">&quot;transform.match.structured&quot;</span>(%current) : (type-of-current) -&gt; (type-of-outputs*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-match-structured-body">transform.match.structured.body</h2>
+<p>Operands: <code>operand_handle</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.match.structured.body&quot;</span>(%operand_handle) : (type-of-operand_handle) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-match-structured-classify-contraction-dims">transform.match.structured.classify_contraction_dims</h2>
+<p>Operands: <code>operand_handle</code></p>
+<p>Results: <code>batch,m,n,k</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%batch, %m, %n, %k = <span class="tok-str">&quot;transform.match.structured.classify_contraction_dims&quot;</span>(%operand_handle) : (type-of-operand_handle) -&gt; (type-of-batch, type-of-m, type-of-n, type-of-k)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-match-structured-classify-convolution-dims">transform.match.structured.classify_convolution_dims</h2>
+<p>Operands: <code>operand_handle</code></p>
+<p>Results: <code>batch,output_image,output_channel,filter_loop,input_channel,depth,strides,dilations</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%batch, %output_image, %output_channel, %filter_loop, %input_channel, %depth, %strides, %dilations = <span class="tok-str">&quot;transform.match.structured.classify_convolution_dims&quot;</span>(%operand_handle) : (type-of-operand_handle) -&gt; (type-of-batch, type-of-output_image, type-of-output_channel, type-of-filter_loop, type-of-input_channel, type-of-depth, type-of-strides, type-of-dilations)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-match-structured-dim">transform.match.structured.dim</h2>
+<p>Operands: <code>operand_handle</code></p>
+<p>Results: <code>result</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result = <span class="tok-str">&quot;transform.match.structured.dim&quot;</span>(%operand_handle) : (type-of-operand_handle) -&gt; (type-of-result)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-match-structured-elemental-bitwidth">transform.match.structured.elemental_bitwidth</h2>
+<p>Operands: <code>operand_handle</code></p>
+<p>Results: <code>result</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result = <span class="tok-str">&quot;transform.match.structured.elemental_bitwidth&quot;</span>(%operand_handle) : (type-of-operand_handle) -&gt; (type-of-result)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-match-structured-init">transform.match.structured.init</h2>
+<p>Operands: <code>operand_handle</code></p>
+<p>Results: <code>result</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result = <span class="tok-str">&quot;transform.match.structured.init&quot;</span>(%operand_handle) : (type-of-operand_handle) -&gt; (type-of-result)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-match-structured-input">transform.match.structured.input</h2>
+<p>Operands: <code>operand_handle</code></p>
+<p>Results: <code>result</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result = <span class="tok-str">&quot;transform.match.structured.input&quot;</span>(%operand_handle) : (type-of-operand_handle) -&gt; (type-of-result)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-match-structured-num-inits">transform.match.structured.num_inits</h2>
+<p>Operands: <code>operand_handle</code></p>
+<p>Results: <code>result</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result = <span class="tok-str">&quot;transform.match.structured.num_inits&quot;</span>(%operand_handle) : (type-of-operand_handle) -&gt; (type-of-result)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-match-structured-num-inputs">transform.match.structured.num_inputs</h2>
+<p>Operands: <code>operand_handle</code></p>
+<p>Results: <code>result</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result = <span class="tok-str">&quot;transform.match.structured.num_inputs&quot;</span>(%operand_handle) : (type-of-operand_handle) -&gt; (type-of-result)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-match-structured-rank">transform.match.structured.rank</h2>
+<p>Operands: <code>operand_handle</code></p>
+<p>Results: <code>rank</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%rank = <span class="tok-str">&quot;transform.match.structured.rank&quot;</span>(%operand_handle) : (type-of-operand_handle) -&gt; (type-of-rank)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-match-structured-result">transform.match.structured.result</h2>
+<p>Operands: <code>operand_handle</code></p>
+<p>Results: <code>result</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result = <span class="tok-str">&quot;transform.match.structured.result&quot;</span>(%operand_handle) : (type-of-operand_handle) -&gt; (type-of-result)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-match-structured-yield">transform.match.structured.yield</h2>
+<p>Operands: <code>handles*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.match.structured.yield&quot;</span>(%handles*) : (type-of-handles*) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: terminator.</p>
+<h2 class="book-heading" id="transform-memref-alloc-to-global">transform.memref.alloc_to_global</h2>
+<p>Operands: <code>alloc</code></p>
+<p>Results: <code>getGlobal,global</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%getGlobal, %global = <span class="tok-str">&quot;transform.memref.alloc_to_global&quot;</span>(%alloc) : (type-of-alloc) -&gt; (type-of-getGlobal, type-of-global)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-memref-alloca-to-global">transform.memref.alloca_to_global</h2>
+<p>Operands: <code>alloca</code></p>
+<p>Results: <code>getGlobal,global</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%getGlobal, %global = <span class="tok-str">&quot;transform.memref.alloca_to_global&quot;</span>(%alloca) : (type-of-alloca) -&gt; (type-of-getGlobal, type-of-global)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-memref-erase-dead-alloc-and-stores">transform.memref.erase_dead_alloc_and_stores</h2>
+<p>Operands: <code>target</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.memref.erase_dead_alloc_and_stores&quot;</span>(%target) : (type-of-target) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-memref-make-loop-independent">transform.memref.make_loop_independent</h2>
+<p>Operands: <code>target</code></p>
+<p>Results: <code>transformed</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%transformed = <span class="tok-str">&quot;transform.memref.make_loop_independent&quot;</span>(%target) : (type-of-target) -&gt; (type-of-transformed)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-memref-multibuffer">transform.memref.multibuffer</h2>
+<p>Operands: <code>target</code></p>
+<p>Results: <code>transformed</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%transformed = <span class="tok-str">&quot;transform.memref.multibuffer&quot;</span>(%target) : (type-of-target) -&gt; (type-of-transformed)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-merge-handles">transform.merge_handles</h2>
+<p>Operands: <code>handles*</code></p>
+<p>Results: <code>result</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result = <span class="tok-str">&quot;transform.merge_handles&quot;</span>(%handles*) : (type-of-handles*) -&gt; (type-of-result)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-named-sequence">transform.named_sequence</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.named_sequence&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: isolated from above.</p>
+<h2 class="book-heading" id="transform-num-associations">transform.num_associations</h2>
+<p>Operands: <code>handle</code></p>
+<p>Results: <code>num</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%num = <span class="tok-str">&quot;transform.num_associations&quot;</span>(%handle) : (type-of-handle) -&gt; (type-of-num)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-param-constant">transform.param.constant</h2>
+<p>Results: <code>param</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%param = <span class="tok-str">&quot;transform.param.constant&quot;</span>() : () -&gt; (type-of-param)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-payload">transform.payload</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.payload&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-pdl-match">transform.pdl_match</h2>
+<p>Operands: <code>root</code></p>
+<p>Results: <code>matched</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%matched = <span class="tok-str">&quot;transform.pdl_match&quot;</span>(%root) : (type-of-root) -&gt; (type-of-matched)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-print">transform.print</h2>
+<p>Operands: <code>target</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.print&quot;</span>(%target) : (type-of-target) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-replicate">transform.replicate</h2>
+<p>Operands: <code>pattern,handles*</code></p>
+<p>Results: <code>replicated*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%replicated* = <span class="tok-str">&quot;transform.replicate&quot;</span>(%pattern, %handles*) : (type-of-pattern, type-of-handles*) -&gt; (type-of-replicated*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-scf-take-assumed-branch">transform.scf.take_assumed_branch</h2>
+<p>Operands: <code>target</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.scf.take_assumed_branch&quot;</span>(%target) : (type-of-target) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-select">transform.select</h2>
+<p>Operands: <code>target</code></p>
+<p>Results: <code>result</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result = <span class="tok-str">&quot;transform.select&quot;</span>(%target) : (type-of-target) -&gt; (type-of-result)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-sequence">transform.sequence</h2>
+<p>Operands: <code>root,extra_bindings*</code></p>
+<p>Results: <code>results*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%results* = <span class="tok-str">&quot;transform.sequence&quot;</span>(%root, %extra_bindings*) : (type-of-root, type-of-extra_bindings*) -&gt; (type-of-results*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-smt-constrain-params">transform.smt.constrain_params</h2>
+<p>Operands: <code>params*</code></p>
+<p>Results: <code>results*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%results* = <span class="tok-str">&quot;transform.smt.constrain_params&quot;</span>(%params*) : (type-of-params*) -&gt; (type-of-results*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-split-handle">transform.split_handle</h2>
+<p>Operands: <code>handle</code></p>
+<p>Results: <code>results*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%results* = <span class="tok-str">&quot;transform.split_handle&quot;</span>(%handle) : (type-of-handle) -&gt; (type-of-results*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-structured-bufferize-to-allocation">transform.structured.bufferize_to_allocation</h2>
+<p>Operands: <code>target</code></p>
+<p>Results: <code>allocated_buffer,new_ops</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%allocated_buffer, %new_ops = <span class="tok-str">&quot;transform.structured.bufferize_to_allocation&quot;</span>(%target) : (type-of-target) -&gt; (type-of-allocated_buffer, type-of-new_ops)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-structured-continuous-tile-sizes">transform.structured.continuous_tile_sizes</h2>
+<p>Operands: <code>target</code></p>
+<p>Results: <code>tile_sizes,chunk_sizes</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%tile_sizes, %chunk_sizes = <span class="tok-str">&quot;transform.structured.continuous_tile_sizes&quot;</span>(%target) : (type-of-target) -&gt; (type-of-tile_sizes, type-of-chunk_sizes)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-structured-convert-conv2d-to-img2col">transform.structured.convert_conv2d_to_img2col</h2>
+<p>Operands: <code>target</code></p>
+<p>Results: <code>img2col_tensor,transformed</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%img2col_tensor, %transformed = <span class="tok-str">&quot;transform.structured.convert_conv2d_to_img2col&quot;</span>(%target) : (type-of-target) -&gt; (type-of-img2col_tensor, type-of-transformed)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-structured-convert-to-loops">transform.structured.convert_to_loops</h2>
+<p>Operands: <code>target</code></p>
+<p>Results: <code>result</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result = <span class="tok-str">&quot;transform.structured.convert_to_loops&quot;</span>(%target) : (type-of-target) -&gt; (type-of-result)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-structured-decompose">transform.structured.decompose</h2>
+<p>Operands: <code>target</code></p>
+<p>Results: <code>transformed</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%transformed = <span class="tok-str">&quot;transform.structured.decompose&quot;</span>(%target) : (type-of-target) -&gt; (type-of-transformed)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-structured-decompose-interface">transform.structured.decompose_interface</h2>
+<p>Operands: <code>target</code></p>
+<p>Results: <code>transformed</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%transformed = <span class="tok-str">&quot;transform.structured.decompose_interface&quot;</span>(%target) : (type-of-target) -&gt; (type-of-transformed)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-structured-decompose-winograd-op">transform.structured.decompose_winograd_op</h2>
+<p>Operands: <code>target</code></p>
+<p>Results: <code>transformed</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%transformed = <span class="tok-str">&quot;transform.structured.decompose_winograd_op&quot;</span>(%target) : (type-of-target) -&gt; (type-of-transformed)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-structured-eliminate-empty-tensors">transform.structured.eliminate_empty_tensors</h2>
+<p>Operands: <code>target</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.structured.eliminate_empty_tensors&quot;</span>(%target) : (type-of-target) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-structured-flatten-elementwise">transform.structured.flatten_elementwise</h2>
+<p>Operands: <code>target</code></p>
+<p>Results: <code>transformed</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%transformed = <span class="tok-str">&quot;transform.structured.flatten_elementwise&quot;</span>(%target) : (type-of-target) -&gt; (type-of-transformed)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-structured-fuse">transform.structured.fuse</h2>
+<p>Operands: <code>target,tile_sizes*,tile_interchange*,packed_tile_sizes</code></p>
+<p>Results: <code>transformed,loops*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%transformed, %loops* = <span class="tok-str">&quot;transform.structured.fuse&quot;</span>(%target, %tile_sizes*, %tile_interchange*, %packed_tile_sizes) : (type-of-target, type-of-tile_sizes*, type-of-tile_interchange*, type-of-packed_tile_sizes) -&gt; (type-of-transformed, type-of-loops*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-structured-fuse-into-containing-op">transform.structured.fuse_into_containing_op</h2>
+<p>Operands: <code>producer_op,containing_op</code></p>
+<p>Results: <code>fused_op,new_containing_op</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%fused_op, %new_containing_op = <span class="tok-str">&quot;transform.structured.fuse_into_containing_op&quot;</span>(%producer_op, %containing_op) : (type-of-producer_op, type-of-containing_op) -&gt; (type-of-fused_op, type-of-new_containing_op)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-structured-generalize">transform.structured.generalize</h2>
+<p>Operands: <code>target</code></p>
+<p>Results: <code>transformed</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%transformed = <span class="tok-str">&quot;transform.structured.generalize&quot;</span>(%target) : (type-of-target) -&gt; (type-of-transformed)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-structured-gpu-map-copy-to-threads">transform.structured.gpu.map_copy_to_threads</h2>
+<p>Operands: <code>target</code></p>
+<p>Results: <code>forall_op,tiled_op</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%forall_op, %tiled_op = <span class="tok-str">&quot;transform.structured.gpu.map_copy_to_threads&quot;</span>(%target) : (type-of-target) -&gt; (type-of-forall_op, type-of-tiled_op)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-structured-hoist-pad">transform.structured.hoist_pad</h2>
+<p>Operands: <code>target</code></p>
+<p>Results: <code>transformed</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%transformed = <span class="tok-str">&quot;transform.structured.hoist_pad&quot;</span>(%target) : (type-of-target) -&gt; (type-of-transformed)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-structured-hoist-pad-build-packing-loop-nest">transform.structured.hoist_pad.build_packing_loop_nest</h2>
+<p>Operands: <code>target,loop</code></p>
+<p>Results: <code>packing_loop</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%packing_loop = <span class="tok-str">&quot;transform.structured.hoist_pad.build_packing_loop_nest&quot;</span>(%target, %loop) : (type-of-target, type-of-loop) -&gt; (type-of-packing_loop)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-structured-hoist-redundant-vector-broadcasts">transform.structured.hoist_redundant_vector_broadcasts</h2>
+<p>Operands: <code>target</code></p>
+<p>Results: <code>transformed</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%transformed = <span class="tok-str">&quot;transform.structured.hoist_redundant_vector_broadcasts&quot;</span>(%target) : (type-of-target) -&gt; (type-of-transformed)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-structured-hoist-redundant-vector-transfers">transform.structured.hoist_redundant_vector_transfers</h2>
+<p>Operands: <code>target</code></p>
+<p>Results: <code>transformed</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%transformed = <span class="tok-str">&quot;transform.structured.hoist_redundant_vector_transfers&quot;</span>(%target) : (type-of-target) -&gt; (type-of-transformed)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-structured-insert-slice-to-copy">transform.structured.insert_slice_to_copy</h2>
+<p>Operands: <code>target</code></p>
+<p>Results: <code>transformed</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%transformed = <span class="tok-str">&quot;transform.structured.insert_slice_to_copy&quot;</span>(%target) : (type-of-target) -&gt; (type-of-transformed)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-structured-interchange">transform.structured.interchange</h2>
+<p>Operands: <code>target</code></p>
+<p>Results: <code>transformed</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%transformed = <span class="tok-str">&quot;transform.structured.interchange&quot;</span>(%target) : (type-of-target) -&gt; (type-of-transformed)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-structured-linalg-copy-to-memref">transform.structured.linalg_copy_to_memref</h2>
+<p>Operands: <code>target</code></p>
+<p>Results: <code>transformed</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%transformed = <span class="tok-str">&quot;transform.structured.linalg_copy_to_memref&quot;</span>(%target) : (type-of-target) -&gt; (type-of-transformed)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-structured-lower-pack">transform.structured.lower_pack</h2>
+<p>Operands: <code>target</code></p>
+<p>Results: <code>pad_op,expand_shape_op,transpose_op</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%pad_op, %expand_shape_op, %transpose_op = <span class="tok-str">&quot;transform.structured.lower_pack&quot;</span>(%target) : (type-of-target) -&gt; (type-of-pad_op, type-of-expand_shape_op, type-of-transpose_op)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-structured-lower-unpack">transform.structured.lower_unpack</h2>
+<p>Operands: <code>target</code></p>
+<p>Results: <code>empty_op,transpose_op,collapse_shape_op,extract_slice_op,copy_op</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%empty_op, %transpose_op, %collapse_shape_op, %extract_slice_op, %copy_op = <span class="tok-str">&quot;transform.structured.lower_unpack&quot;</span>(%target) : (type-of-target) -&gt; (type-of-empty_op, type-of-transpose_op, type-of-collapse_shape_op, type-of-extract_slice_op, type-of-copy_op)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-structured-match">transform.structured.match</h2>
+<p>Operands: <code>target</code></p>
+<p>Results: <code>results</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%results = <span class="tok-str">&quot;transform.structured.match&quot;</span>(%target) : (type-of-target) -&gt; (type-of-results)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-structured-multitile-sizes">transform.structured.multitile_sizes</h2>
+<p>Operands: <code>target</code></p>
+<p>Results: <code>low_size,high_size,split_point</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%low_size, %high_size, %split_point = <span class="tok-str">&quot;transform.structured.multitile_sizes&quot;</span>(%target) : (type-of-target) -&gt; (type-of-low_size, type-of-high_size, type-of-split_point)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-structured-pack">transform.structured.pack</h2>
+<p>Operands: <code>target,packed_sizes*</code></p>
+<p>Results: <code>packed_op</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%packed_op = <span class="tok-str">&quot;transform.structured.pack&quot;</span>(%target, %packed_sizes*) : (type-of-target, type-of-packed_sizes*) -&gt; (type-of-packed_op)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-structured-pack-greedily">transform.structured.pack_greedily</h2>
+<p>Operands: <code>target,matmul_packed_sizes*</code></p>
+<p>Results: <code>packed_op</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%packed_op = <span class="tok-str">&quot;transform.structured.pack_greedily&quot;</span>(%target, %matmul_packed_sizes*) : (type-of-target, type-of-matmul_packed_sizes*) -&gt; (type-of-packed_op)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-structured-pack-transpose">transform.structured.pack_transpose</h2>
+<p>Operands: <code>target_pack_or_un_pack_op,target_linalg_op</code></p>
+<p>Results: <code>packed_op,pack_op,un_pack_op</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%packed_op, %pack_op, %un_pack_op = <span class="tok-str">&quot;transform.structured.pack_transpose&quot;</span>(%target_pack_or_un_pack_op, %target_linalg_op) : (type-of-target_pack_or_un_pack_op, type-of-target_linalg_op) -&gt; (type-of-packed_op, type-of-pack_op, type-of-un_pack_op)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-structured-pad">transform.structured.pad</h2>
+<p>Operands: <code>target,pad_to_multiple_of*</code></p>
+<p>Results: <code>padded,pad,copy</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%padded, %pad, %copy = <span class="tok-str">&quot;transform.structured.pad&quot;</span>(%target, %pad_to_multiple_of*) : (type-of-target, type-of-pad_to_multiple_of*) -&gt; (type-of-padded, type-of-pad, type-of-copy)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-structured-pad-tiling-interface">transform.structured.pad_tiling_interface</h2>
+<p>Operands: <code>target,padding_sizes*</code></p>
+<p>Results: <code>padded,pad</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%padded, %pad = <span class="tok-str">&quot;transform.structured.pad_tiling_interface&quot;</span>(%target, %padding_sizes*) : (type-of-target, type-of-padding_sizes*) -&gt; (type-of-padded, type-of-pad)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-structured-promote">transform.structured.promote</h2>
+<p>Operands: <code>target</code></p>
+<p>Results: <code>transformed</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%transformed = <span class="tok-str">&quot;transform.structured.promote&quot;</span>(%target) : (type-of-target) -&gt; (type-of-transformed)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-structured-promote-tensor">transform.structured.promote_tensor</h2>
+<p>Operands: <code>tensor</code></p>
+<p>Results: <code>promoted</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%promoted = <span class="tok-str">&quot;transform.structured.promote_tensor&quot;</span>(%tensor) : (type-of-<span class="tok-type">tensor</span>) -&gt; (type-of-promoted)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-structured-replace">transform.structured.replace</h2>
+<p>Operands: <code>target</code></p>
+<p>Results: <code>replacement</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%replacement = <span class="tok-str">&quot;transform.structured.replace&quot;</span>(%target) : (type-of-target) -&gt; (type-of-replacement)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: isolated from above.</p>
+<h2 class="book-heading" id="transform-structured-rewrite-in-destination-passing-style">transform.structured.rewrite_in_destination_passing_style</h2>
+<p>Operands: <code>target</code></p>
+<p>Results: <code>transformed</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%transformed = <span class="tok-str">&quot;transform.structured.rewrite_in_destination_passing_style&quot;</span>(%target) : (type-of-target) -&gt; (type-of-transformed)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-structured-scalarize">transform.structured.scalarize</h2>
+<p>Operands: <code>target</code></p>
+<p>Results: <code>result</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result = <span class="tok-str">&quot;transform.structured.scalarize&quot;</span>(%target) : (type-of-target) -&gt; (type-of-result)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-structured-specialize">transform.structured.specialize</h2>
+<p>Operands: <code>target</code></p>
+<p>Results: <code>transformed</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%transformed = <span class="tok-str">&quot;transform.structured.specialize&quot;</span>(%target) : (type-of-target) -&gt; (type-of-transformed)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-structured-split">transform.structured.split</h2>
+<p>Operands: <code>target,dynamic_chunk_sizes</code></p>
+<p>Results: <code>split_list</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%split_list = <span class="tok-str">&quot;transform.structured.split&quot;</span>(%target, %dynamic_chunk_sizes) : (type-of-target, type-of-dynamic_chunk_sizes) -&gt; (type-of-split_list)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-structured-split-reduction">transform.structured.split_reduction</h2>
+<p>Operands: <code>target</code></p>
+<p>Results: <code>init_or_alloc_op,fill_op,split_linalg_op,combining_linalg_op</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%init_or_alloc_op, %fill_op, %split_linalg_op, %combining_linalg_op = <span class="tok-str">&quot;transform.structured.split_reduction&quot;</span>(%target) : (type-of-target) -&gt; (type-of-init_or_alloc_op, type-of-fill_op, type-of-split_linalg_op, type-of-combining_linalg_op)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-structured-tile-reduction-using-for">transform.structured.tile_reduction_using_for</h2>
+<p>Operands: <code>target</code></p>
+<p>Results: <code>fill_op*,split_op,combining_op,for_op</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%fill_op*, %split_op, %combining_op, %for_op = <span class="tok-str">&quot;transform.structured.tile_reduction_using_for&quot;</span>(%target) : (type-of-target) -&gt; (type-of-fill_op*, type-of-split_op, type-of-combining_op, type-of-for_op)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-structured-tile-reduction-using-forall">transform.structured.tile_reduction_using_forall</h2>
+<p>Operands: <code>target</code></p>
+<p>Results: <code>fill_op*,split_op,combining_op,forall_op</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%fill_op*, %split_op, %combining_op, %forall_op = <span class="tok-str">&quot;transform.structured.tile_reduction_using_forall&quot;</span>(%target) : (type-of-target) -&gt; (type-of-fill_op*, type-of-split_op, type-of-combining_op, type-of-forall_op)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-structured-tile-using-for">transform.structured.tile_using_for</h2>
+<p>Operands: <code>target,dynamic_sizes*,interchange*,packed_tile_sizes,packed_interchange</code></p>
+<p>Results: <code>tiled_linalg_op,loops*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%tiled_linalg_op, %loops* = <span class="tok-str">&quot;transform.structured.tile_using_for&quot;</span>(%target, %dynamic_sizes*, %interchange*, %packed_tile_sizes, %packed_interchange) : (type-of-target, type-of-dynamic_sizes*, type-of-interchange*, type-of-packed_tile_sizes, type-of-packed_interchange) -&gt; (type-of-tiled_linalg_op, type-of-loops*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-structured-tile-using-forall">transform.structured.tile_using_forall</h2>
+<p>Operands: <code>target,num_threads*,tile_sizes*,packed_num_threads,packed_tile_sizes</code></p>
+<p>Results: <code>tiled_op,forall_op</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%tiled_op, %forall_op = <span class="tok-str">&quot;transform.structured.tile_using_forall&quot;</span>(%target, %num_threads*, %tile_sizes*, %packed_num_threads, %packed_tile_sizes) : (type-of-target, type-of-num_threads*, type-of-tile_sizes*, type-of-packed_num_threads, type-of-packed_tile_sizes) -&gt; (type-of-tiled_op, type-of-forall_op)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-structured-transpose-conv2d">transform.structured.transpose_conv2d</h2>
+<p>Operands: <code>target</code></p>
+<p>Results: <code>transformed</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%transformed = <span class="tok-str">&quot;transform.structured.transpose_conv2d&quot;</span>(%target) : (type-of-target) -&gt; (type-of-transformed)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-structured-transpose-matmul">transform.structured.transpose_matmul</h2>
+<p>Operands: <code>target</code></p>
+<p>Results: <code>transformed</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%transformed = <span class="tok-str">&quot;transform.structured.transpose_matmul&quot;</span>(%target) : (type-of-target) -&gt; (type-of-transformed)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-structured-vectorize">transform.structured.vectorize</h2>
+<p>Operands: <code>target,vector_sizes*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.structured.vectorize&quot;</span>(%target, %vector_sizes*) : (type-of-target, type-of-vector_sizes*) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-structured-vectorize-children-and-apply-patterns">transform.structured.vectorize_children_and_apply_patterns</h2>
+<p>Operands: <code>target</code></p>
+<p>Results: <code>transformed</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%transformed = <span class="tok-str">&quot;transform.structured.vectorize_children_and_apply_patterns&quot;</span>(%target) : (type-of-target) -&gt; (type-of-transformed)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-structured-winograd-conv2d">transform.structured.winograd_conv2d</h2>
+<p>Operands: <code>target</code></p>
+<p>Results: <code>transformed</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%transformed = <span class="tok-str">&quot;transform.structured.winograd_conv2d&quot;</span>(%target) : (type-of-target) -&gt; (type-of-transformed)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-tensor-make-loop-independent">transform.tensor.make_loop_independent</h2>
+<p>Operands: <code>target</code></p>
+<p>Results: <code>transformed</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%transformed = <span class="tok-str">&quot;transform.tensor.make_loop_independent&quot;</span>(%target) : (type-of-target) -&gt; (type-of-transformed)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-tune-alternatives">transform.tune.alternatives</h2>
+<p>Operands: <code>selected_region_param</code></p>
+<p>Results: <code>results*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%results* = <span class="tok-str">&quot;transform.tune.alternatives&quot;</span>(%selected_region_param) : (type-of-selected_region_param) -&gt; (type-of-results*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-tune-knob">transform.tune.knob</h2>
+<p>Results: <code>result</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result = <span class="tok-str">&quot;transform.tune.knob&quot;</span>() : () -&gt; (type-of-result)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-type-conversion-tensor-cast-shape-dynamic-dims">transform.type_conversion.tensor.cast_shape_dynamic_dims</h2>
+<p><code>transform</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.type_conversion.tensor.cast_shape_dynamic_dims&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-verify">transform.verify</h2>
+<p>Operands: <code>target</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.verify&quot;</span>(%target) : (type-of-target) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-with-pdl-patterns">transform.with_pdl_patterns</h2>
+<p>Operands: <code>root</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.with_pdl_patterns&quot;</span>(%root) : (type-of-root) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="transform-yield">transform.yield</h2>
+<p>Operands: <code>operands*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;transform.yield&quot;</span>(%operands*) : (type-of-operands*) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: terminator.</p>
+
+      </article>
+      <nav class="prev-next" aria-label="Chapter pagination">
+  <a class="pager-card" href="op-tosa.html"><span class="pager-dir">← Previous</span><span class="pager-label">tosa</span></a>
+  <a class="pager-card is-next" href="op-type.html"><span class="pager-dir">Next →</span><span class="pager-label">type</span></a>
+</nav>
+
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    <aside class="toc" aria-label="On this page">
+  <div class="toc-title">On this page</div>
+  <ul class="toc-list">
+    <li><a class="toc-link" href="#transform-affine-simplify-bounded-affine-ops">transform.affine.simplify_bounded_affine_ops</a></li>
+    <li><a class="toc-link" href="#transform-affine-simplify-min-max-affine-ops">transform.affine.simplify_min_max_affine_ops</a></li>
+    <li><a class="toc-link" href="#transform-affine-super-vectorize">transform.affine.super_vectorize</a></li>
+    <li><a class="toc-link" href="#transform-alternatives">transform.alternatives</a></li>
+    <li><a class="toc-link" href="#transform-annotate">transform.annotate</a></li>
+    <li><a class="toc-link" href="#transform-apply-conversion-patterns">transform.apply_conversion_patterns</a></li>
+    <li><a class="toc-link" href="#transform-apply-conversion-patterns-dialect-to-llvm">transform.apply_conversion_patterns.dialect_to_llvm</a></li>
+    <li><a class="toc-link" href="#transform-apply-conversion-patterns-func-func-to-llvm">transform.apply_conversion_patterns.func.func_to_llvm</a></li>
+    <li><a class="toc-link" href="#transform-apply-conversion-patterns-gpu-gpu-subgroup-reduce-to-nvvm">transform.apply_conversion_patterns.gpu.gpu_subgroup_reduce_to_nvvm</a></li>
+    <li><a class="toc-link" href="#transform-apply-conversion-patterns-gpu-gpu-to-nvvm">transform.apply_conversion_patterns.gpu.gpu_to_nvvm</a></li>
+    <li><a class="toc-link" href="#transform-apply-conversion-patterns-gpu-gpu-to-rocdl">transform.apply_conversion_patterns.gpu.gpu_to_rocdl</a></li>
+    <li><a class="toc-link" href="#transform-apply-conversion-patterns-gpu-gpu-wmma-to-nvvm">transform.apply_conversion_patterns.gpu.gpu_wmma_to_nvvm</a></li>
+    <li><a class="toc-link" href="#transform-apply-conversion-patterns-memref-memref-to-llvm-type-converter">transform.apply_conversion_patterns.memref.memref_to_llvm_type_converter</a></li>
+    <li><a class="toc-link" href="#transform-apply-conversion-patterns-scf-scf-to-control-flow">transform.apply_conversion_patterns.scf.scf_to_control_flow</a></li>
+    <li><a class="toc-link" href="#transform-apply-conversion-patterns-scf-structural-conversions">transform.apply_conversion_patterns.scf.structural_conversions</a></li>
+    <li><a class="toc-link" href="#transform-apply-conversion-patterns-vector-linearize">transform.apply_conversion_patterns.vector.linearize</a></li>
+    <li><a class="toc-link" href="#transform-apply-conversion-patterns-vector-linearize-type-converter">transform.apply_conversion_patterns.vector.linearize_type_converter</a></li>
+    <li><a class="toc-link" href="#transform-apply-conversion-patterns-vector-vector-to-llvm">transform.apply_conversion_patterns.vector.vector_to_llvm</a></li>
+    <li><a class="toc-link" href="#transform-apply-cse">transform.apply_cse</a></li>
+    <li><a class="toc-link" href="#transform-apply-dce">transform.apply_dce</a></li>
+    <li><a class="toc-link" href="#transform-apply-licm">transform.apply_licm</a></li>
+    <li><a class="toc-link" href="#transform-apply-patterns">transform.apply_patterns</a></li>
+    <li><a class="toc-link" href="#transform-apply-patterns-arm-neon-vector-contract-to-bfmmla">transform.apply_patterns.arm_neon.vector_contract_to_bfmmla</a></li>
+    <li><a class="toc-link" href="#transform-apply-patterns-arm-neon-vector-contract-to-i8mm">transform.apply_patterns.arm_neon.vector_contract_to_i8mm</a></li>
+    <li><a class="toc-link" href="#transform-apply-patterns-arm-sve-vector-contract-to-bfmmla">transform.apply_patterns.arm_sve.vector_contract_to_bfmmla</a></li>
+    <li><a class="toc-link" href="#transform-apply-patterns-arm-sve-vector-contract-to-i8mm">transform.apply_patterns.arm_sve.vector_contract_to_i8mm</a></li>
+    <li><a class="toc-link" href="#transform-apply-patterns-canonicalization">transform.apply_patterns.canonicalization</a></li>
+    <li><a class="toc-link" href="#transform-apply-patterns-gpu-eliminate-barriers">transform.apply_patterns.gpu.eliminate_barriers</a></li>
+    <li><a class="toc-link" href="#transform-apply-patterns-gpu-gpu-rewrite-patterns">transform.apply_patterns.gpu.gpu_rewrite_patterns</a></li>
+    <li><a class="toc-link" href="#transform-apply-patterns-gpu-gpu-shuffle-to-amdgpu">transform.apply_patterns.gpu.gpu_shuffle_to_amdgpu</a></li>
+    <li><a class="toc-link" href="#transform-apply-patterns-gpu-unroll-vectors-subgroup-mma">transform.apply_patterns.gpu.unroll_vectors_subgroup_mma</a></li>
+    <li><a class="toc-link" href="#transform-apply-patterns-linalg-data-layout-propagation">transform.apply_patterns.linalg.data_layout_propagation</a></li>
+    <li><a class="toc-link" href="#transform-apply-patterns-linalg-decompose-pack-unpack">transform.apply_patterns.linalg.decompose_pack_unpack</a></li>
+    <li><a class="toc-link" href="#transform-apply-patterns-linalg-decompose-pad">transform.apply_patterns.linalg.decompose_pad</a></li>
+    <li><a class="toc-link" href="#transform-apply-patterns-linalg-erase-unnecessary-inputs">transform.apply_patterns.linalg.erase_unnecessary_inputs</a></li>
+    <li><a class="toc-link" href="#transform-apply-patterns-linalg-erase-unused-operands-and-results">transform.apply_patterns.linalg.erase_unused_operands_and_results</a></li>
+    <li><a class="toc-link" href="#transform-apply-patterns-linalg-extract-slice-sinking">transform.apply_patterns.linalg.extract_slice_sinking</a></li>
+    <li><a class="toc-link" href="#transform-apply-patterns-linalg-fold-add-into-dest">transform.apply_patterns.linalg.fold_add_into_dest</a></li>
+    <li><a class="toc-link" href="#transform-apply-patterns-linalg-fold-pack-unpack-into-empty">transform.apply_patterns.linalg.fold_pack_unpack_into_empty</a></li>
+    <li><a class="toc-link" href="#transform-apply-patterns-linalg-fold-reshape-ops-by-expansion">transform.apply_patterns.linalg.fold_reshape_ops_by_expansion</a></li>
+    <li><a class="toc-link" href="#transform-apply-patterns-linalg-fold-unit-extent-dims-via-reshapes">transform.apply_patterns.linalg.fold_unit_extent_dims_via_reshapes</a></li>
+    <li><a class="toc-link" href="#transform-apply-patterns-linalg-fold-unit-extent-dims-via-slices">transform.apply_patterns.linalg.fold_unit_extent_dims_via_slices</a></li>
+    <li><a class="toc-link" href="#transform-apply-patterns-linalg-pad-vectorization">transform.apply_patterns.linalg.pad_vectorization</a></li>
+    <li><a class="toc-link" href="#transform-apply-patterns-linalg-swap-extract-slice-with-fill">transform.apply_patterns.linalg.swap_extract_slice_with_fill</a></li>
+    <li><a class="toc-link" href="#transform-apply-patterns-linalg-tiling-canonicalization">transform.apply_patterns.linalg.tiling_canonicalization</a></li>
+    <li><a class="toc-link" href="#transform-apply-patterns-memref-alloc-to-alloca">transform.apply_patterns.memref.alloc_to_alloca</a></li>
+    <li><a class="toc-link" href="#transform-apply-patterns-memref-expand-ops">transform.apply_patterns.memref.expand_ops</a></li>
+    <li><a class="toc-link" href="#transform-apply-patterns-memref-expand-strided-metadata">transform.apply_patterns.memref.expand_strided_metadata</a></li>
+    <li><a class="toc-link" href="#transform-apply-patterns-memref-extract-address-computations">transform.apply_patterns.memref.extract_address_computations</a></li>
+    <li><a class="toc-link" href="#transform-apply-patterns-memref-fold-memref-alias-ops">transform.apply_patterns.memref.fold_memref_alias_ops</a></li>
+    <li><a class="toc-link" href="#transform-apply-patterns-memref-resolve-ranked-shaped-type-result-dims">transform.apply_patterns.memref.resolve_ranked_shaped_type_result_dims</a></li>
+    <li><a class="toc-link" href="#transform-apply-patterns-scf-for-loop-canonicalization">transform.apply_patterns.scf.for_loop_canonicalization</a></li>
+    <li><a class="toc-link" href="#transform-apply-patterns-tensor-bubble-up-extract-slice">transform.apply_patterns.tensor.bubble_up_extract_slice</a></li>
+    <li><a class="toc-link" href="#transform-apply-patterns-tensor-decompose-concat">transform.apply_patterns.tensor.decompose_concat</a></li>
+    <li><a class="toc-link" href="#transform-apply-patterns-tensor-drop-redundant-insert-slice-rank-expansion">transform.apply_patterns.tensor.drop_redundant_insert_slice_rank_expansion</a></li>
+    <li><a class="toc-link" href="#transform-apply-patterns-tensor-fold-into-pack-and-unpack">transform.apply_patterns.tensor.fold_into_pack_and_unpack</a></li>
+    <li><a class="toc-link" href="#transform-apply-patterns-tensor-fold-tensor-empty">transform.apply_patterns.tensor.fold_tensor_empty</a></li>
+    <li><a class="toc-link" href="#transform-apply-patterns-tensor-fold-tensor-subset-ops">transform.apply_patterns.tensor.fold_tensor_subset_ops</a></li>
+    <li><a class="toc-link" href="#transform-apply-patterns-tensor-fold-tensor-subset-ops-into-vector-transfers">transform.apply_patterns.tensor.fold_tensor_subset_ops_into_vector_transfers</a></li>
+    <li><a class="toc-link" href="#transform-apply-patterns-tensor-merge-consecutive-insert-extract-slice">transform.apply_patterns.tensor.merge_consecutive_insert_extract_slice</a></li>
+    <li><a class="toc-link" href="#transform-apply-patterns-tensor-reassociative-reshape-folding">transform.apply_patterns.tensor.reassociative_reshape_folding</a></li>
+    <li><a class="toc-link" href="#transform-apply-patterns-tensor-rewrite-as-constant">transform.apply_patterns.tensor.rewrite_as_constant</a></li>
+    <li><a class="toc-link" href="#transform-apply-patterns-vector-cast-away-vector-leading-one-dim">transform.apply_patterns.vector.cast_away_vector_leading_one_dim</a></li>
+    <li><a class="toc-link" href="#transform-apply-patterns-vector-drop-inner-most-unit-dims-from-xfer-ops">transform.apply_patterns.vector.drop_inner_most_unit_dims_from_xfer_ops</a></li>
+    <li><a class="toc-link" href="#transform-apply-patterns-vector-drop-unit-dims-with-shape-cast">transform.apply_patterns.vector.drop_unit_dims_with_shape_cast</a></li>
+    <li><a class="toc-link" href="#transform-apply-patterns-vector-elementwise-to-vector">transform.apply_patterns.vector.elementwise_to_vector</a></li>
+    <li><a class="toc-link" href="#transform-apply-patterns-vector-flatten-vector-transfer-ops">transform.apply_patterns.vector.flatten_vector_transfer_ops</a></li>
+    <li><a class="toc-link" href="#transform-apply-patterns-vector-fold-arith-extension">transform.apply_patterns.vector.fold_arith_extension</a></li>
+    <li><a class="toc-link" href="#transform-apply-patterns-vector-interleave-and-deinterleave-to-shuffle">transform.apply_patterns.vector.interleave_and_deinterleave_to_shuffle</a></li>
+    <li><a class="toc-link" href="#transform-apply-patterns-vector-lower-bitcast">transform.apply_patterns.vector.lower_bitcast</a></li>
+    <li><a class="toc-link" href="#transform-apply-patterns-vector-lower-broadcast">transform.apply_patterns.vector.lower_broadcast</a></li>
+    <li><a class="toc-link" href="#transform-apply-patterns-vector-lower-contraction">transform.apply_patterns.vector.lower_contraction</a></li>
+    <li><a class="toc-link" href="#transform-apply-patterns-vector-lower-create-mask">transform.apply_patterns.vector.lower_create_mask</a></li>
+    <li><a class="toc-link" href="#transform-apply-patterns-vector-lower-gather">transform.apply_patterns.vector.lower_gather</a></li>
+    <li><a class="toc-link" href="#transform-apply-patterns-vector-lower-interleave">transform.apply_patterns.vector.lower_interleave</a></li>
+    <li><a class="toc-link" href="#transform-apply-patterns-vector-lower-masked-transfers">transform.apply_patterns.vector.lower_masked_transfers</a></li>
+    <li><a class="toc-link" href="#transform-apply-patterns-vector-lower-masks">transform.apply_patterns.vector.lower_masks</a></li>
+    <li><a class="toc-link" href="#transform-apply-patterns-vector-lower-outerproduct">transform.apply_patterns.vector.lower_outerproduct</a></li>
+    <li><a class="toc-link" href="#transform-apply-patterns-vector-lower-scan">transform.apply_patterns.vector.lower_scan</a></li>
+    <li><a class="toc-link" href="#transform-apply-patterns-vector-lower-shape-cast">transform.apply_patterns.vector.lower_shape_cast</a></li>
+    <li><a class="toc-link" href="#transform-apply-patterns-vector-lower-step">transform.apply_patterns.vector.lower_step</a></li>
+    <li><a class="toc-link" href="#transform-apply-patterns-vector-lower-transfer">transform.apply_patterns.vector.lower_transfer</a></li>
+    <li><a class="toc-link" href="#transform-apply-patterns-vector-lower-transpose">transform.apply_patterns.vector.lower_transpose</a></li>
+    <li><a class="toc-link" href="#transform-apply-patterns-vector-materialize-masks">transform.apply_patterns.vector.materialize_masks</a></li>
+    <li><a class="toc-link" href="#transform-apply-patterns-vector-multi-reduction-flattening">transform.apply_patterns.vector.multi_reduction_flattening</a></li>
+    <li><a class="toc-link" href="#transform-apply-patterns-vector-multi-reduction-unrolling">transform.apply_patterns.vector.multi_reduction_unrolling</a></li>
+    <li><a class="toc-link" href="#transform-apply-patterns-vector-rank-reducing-subview-patterns">transform.apply_patterns.vector.rank_reducing_subview_patterns</a></li>
+    <li><a class="toc-link" href="#transform-apply-patterns-vector-reduction-to-contract">transform.apply_patterns.vector.reduction_to_contract</a></li>
+    <li><a class="toc-link" href="#transform-apply-patterns-vector-reorder-multi-reduction-dims">transform.apply_patterns.vector.reorder_multi_reduction_dims</a></li>
+    <li><a class="toc-link" href="#transform-apply-patterns-vector-rewrite-narrow-types">transform.apply_patterns.vector.rewrite_narrow_types</a></li>
+    <li><a class="toc-link" href="#transform-apply-patterns-vector-sink-mem-ops">transform.apply_patterns.vector.sink_mem_ops</a></li>
+    <li><a class="toc-link" href="#transform-apply-patterns-vector-sink-ops">transform.apply_patterns.vector.sink_ops</a></li>
+    <li><a class="toc-link" href="#transform-apply-patterns-vector-split-transfer-full-partial">transform.apply_patterns.vector.split_transfer_full_partial</a></li>
+    <li><a class="toc-link" href="#transform-apply-patterns-vector-transfer-permutation-patterns">transform.apply_patterns.vector.transfer_permutation_patterns</a></li>
+    <li><a class="toc-link" href="#transform-apply-patterns-vector-transfer-to-scf">transform.apply_patterns.vector.transfer_to_scf</a></li>
+    <li><a class="toc-link" href="#transform-apply-patterns-vector-unroll-contract">transform.apply_patterns.vector.unroll_contract</a></li>
+    <li><a class="toc-link" href="#transform-apply-patterns-vector-unroll-from-elements">transform.apply_patterns.vector.unroll_from_elements</a></li>
+    <li><a class="toc-link" href="#transform-apply-patterns-vector-unroll-to-elements">transform.apply_patterns.vector.unroll_to_elements</a></li>
+    <li><a class="toc-link" href="#transform-apply-registered-pass">transform.apply_registered_pass</a></li>
+    <li><a class="toc-link" href="#transform-bufferization-buffer-loop-hoisting">transform.bufferization.buffer_loop_hoisting</a></li>
+    <li><a class="toc-link" href="#transform-bufferization-eliminate-empty-tensors">transform.bufferization.eliminate_empty_tensors</a></li>
+    <li><a class="toc-link" href="#transform-bufferization-empty-tensor-to-alloc-tensor">transform.bufferization.empty_tensor_to_alloc_tensor</a></li>
+    <li><a class="toc-link" href="#transform-bufferization-one-shot-bufferize">transform.bufferization.one_shot_bufferize</a></li>
+    <li><a class="toc-link" href="#transform-cast">transform.cast</a></li>
+    <li><a class="toc-link" href="#transform-collect-matching">transform.collect_matching</a></li>
+    <li><a class="toc-link" href="#transform-debug-emit-param-as-remark">transform.debug.emit_param_as_remark</a></li>
+    <li><a class="toc-link" href="#transform-debug-emit-remark-at">transform.debug.emit_remark_at</a></li>
+    <li><a class="toc-link" href="#transform-dlti-query">transform.dlti.query</a></li>
+    <li><a class="toc-link" href="#transform-foreach">transform.foreach</a></li>
+    <li><a class="toc-link" href="#transform-foreach-match">transform.foreach_match</a></li>
+    <li><a class="toc-link" href="#transform-func-cast-and-call">transform.func.cast_and_call</a></li>
+    <li><a class="toc-link" href="#transform-func-deduplicate-func-args">transform.func.deduplicate_func_args</a></li>
+    <li><a class="toc-link" href="#transform-func-replace-func-signature">transform.func.replace_func_signature</a></li>
+    <li><a class="toc-link" href="#transform-get-consumers-of-result">transform.get_consumers_of_result</a></li>
+    <li><a class="toc-link" href="#transform-get-defining-op">transform.get_defining_op</a></li>
+    <li><a class="toc-link" href="#transform-get-operand">transform.get_operand</a></li>
+    <li><a class="toc-link" href="#transform-get-parent-op">transform.get_parent_op</a></li>
+    <li><a class="toc-link" href="#transform-get-producer-of-operand">transform.get_producer_of_operand</a></li>
+    <li><a class="toc-link" href="#transform-get-result">transform.get_result</a></li>
+    <li><a class="toc-link" href="#transform-get-type">transform.get_type</a></li>
+    <li><a class="toc-link" href="#transform-gpu-map-forall-to-blocks">transform.gpu.map_forall_to_blocks</a></li>
+    <li><a class="toc-link" href="#transform-gpu-map-nested-forall-to-threads">transform.gpu.map_nested_forall_to_threads</a></li>
+    <li><a class="toc-link" href="#transform-include">transform.include</a></li>
+    <li><a class="toc-link" href="#transform-irdl-collect-matching">transform.irdl.collect_matching</a></li>
+    <li><a class="toc-link" href="#transform-loop-coalesce">transform.loop.coalesce</a></li>
+    <li><a class="toc-link" href="#transform-loop-coalesce-nested">transform.loop.coalesce_nested</a></li>
+    <li><a class="toc-link" href="#transform-loop-forall-to-for">transform.loop.forall_to_for</a></li>
+    <li><a class="toc-link" href="#transform-loop-forall-to-parallel">transform.loop.forall_to_parallel</a></li>
+    <li><a class="toc-link" href="#transform-loop-fuse-sibling">transform.loop.fuse_sibling</a></li>
+    <li><a class="toc-link" href="#transform-loop-hoist-loop-invariant-subsets">transform.loop.hoist_loop_invariant_subsets</a></li>
+    <li><a class="toc-link" href="#transform-loop-outline">transform.loop.outline</a></li>
+    <li><a class="toc-link" href="#transform-loop-parallel-for-to-nested-fors">transform.loop.parallel_for_to_nested_fors</a></li>
+    <li><a class="toc-link" href="#transform-loop-peel">transform.loop.peel</a></li>
+    <li><a class="toc-link" href="#transform-loop-pipeline">transform.loop.pipeline</a></li>
+    <li><a class="toc-link" href="#transform-loop-promote-if-one-iteration">transform.loop.promote_if_one_iteration</a></li>
+    <li><a class="toc-link" href="#transform-loop-unroll">transform.loop.unroll</a></li>
+    <li><a class="toc-link" href="#transform-loop-unroll-and-jam">transform.loop.unroll_and_jam</a></li>
+    <li><a class="toc-link" href="#transform-loop-unroll-full">transform.loop.unroll_full</a></li>
+    <li><a class="toc-link" href="#transform-match-operation-empty">transform.match.operation_empty</a></li>
+    <li><a class="toc-link" href="#transform-match-operation-name">transform.match.operation_name</a></li>
+    <li><a class="toc-link" href="#transform-match-param-cmpi">transform.match.param.cmpi</a></li>
+    <li><a class="toc-link" href="#transform-match-structured">transform.match.structured</a></li>
+    <li><a class="toc-link" href="#transform-match-structured-body">transform.match.structured.body</a></li>
+    <li><a class="toc-link" href="#transform-match-structured-classify-contraction-dims">transform.match.structured.classify_contraction_dims</a></li>
+    <li><a class="toc-link" href="#transform-match-structured-classify-convolution-dims">transform.match.structured.classify_convolution_dims</a></li>
+    <li><a class="toc-link" href="#transform-match-structured-dim">transform.match.structured.dim</a></li>
+    <li><a class="toc-link" href="#transform-match-structured-elemental-bitwidth">transform.match.structured.elemental_bitwidth</a></li>
+    <li><a class="toc-link" href="#transform-match-structured-init">transform.match.structured.init</a></li>
+    <li><a class="toc-link" href="#transform-match-structured-input">transform.match.structured.input</a></li>
+    <li><a class="toc-link" href="#transform-match-structured-num-inits">transform.match.structured.num_inits</a></li>
+    <li><a class="toc-link" href="#transform-match-structured-num-inputs">transform.match.structured.num_inputs</a></li>
+    <li><a class="toc-link" href="#transform-match-structured-rank">transform.match.structured.rank</a></li>
+    <li><a class="toc-link" href="#transform-match-structured-result">transform.match.structured.result</a></li>
+    <li><a class="toc-link" href="#transform-match-structured-yield">transform.match.structured.yield</a></li>
+    <li><a class="toc-link" href="#transform-memref-alloc-to-global">transform.memref.alloc_to_global</a></li>
+    <li><a class="toc-link" href="#transform-memref-alloca-to-global">transform.memref.alloca_to_global</a></li>
+    <li><a class="toc-link" href="#transform-memref-erase-dead-alloc-and-stores">transform.memref.erase_dead_alloc_and_stores</a></li>
+    <li><a class="toc-link" href="#transform-memref-make-loop-independent">transform.memref.make_loop_independent</a></li>
+    <li><a class="toc-link" href="#transform-memref-multibuffer">transform.memref.multibuffer</a></li>
+    <li><a class="toc-link" href="#transform-merge-handles">transform.merge_handles</a></li>
+    <li><a class="toc-link" href="#transform-named-sequence">transform.named_sequence</a></li>
+    <li><a class="toc-link" href="#transform-num-associations">transform.num_associations</a></li>
+    <li><a class="toc-link" href="#transform-param-constant">transform.param.constant</a></li>
+    <li><a class="toc-link" href="#transform-payload">transform.payload</a></li>
+    <li><a class="toc-link" href="#transform-pdl-match">transform.pdl_match</a></li>
+    <li><a class="toc-link" href="#transform-print">transform.print</a></li>
+    <li><a class="toc-link" href="#transform-replicate">transform.replicate</a></li>
+    <li><a class="toc-link" href="#transform-scf-take-assumed-branch">transform.scf.take_assumed_branch</a></li>
+    <li><a class="toc-link" href="#transform-select">transform.select</a></li>
+    <li><a class="toc-link" href="#transform-sequence">transform.sequence</a></li>
+    <li><a class="toc-link" href="#transform-smt-constrain-params">transform.smt.constrain_params</a></li>
+    <li><a class="toc-link" href="#transform-split-handle">transform.split_handle</a></li>
+    <li><a class="toc-link" href="#transform-structured-bufferize-to-allocation">transform.structured.bufferize_to_allocation</a></li>
+    <li><a class="toc-link" href="#transform-structured-continuous-tile-sizes">transform.structured.continuous_tile_sizes</a></li>
+    <li><a class="toc-link" href="#transform-structured-convert-conv2d-to-img2col">transform.structured.convert_conv2d_to_img2col</a></li>
+    <li><a class="toc-link" href="#transform-structured-convert-to-loops">transform.structured.convert_to_loops</a></li>
+    <li><a class="toc-link" href="#transform-structured-decompose">transform.structured.decompose</a></li>
+    <li><a class="toc-link" href="#transform-structured-decompose-interface">transform.structured.decompose_interface</a></li>
+    <li><a class="toc-link" href="#transform-structured-decompose-winograd-op">transform.structured.decompose_winograd_op</a></li>
+    <li><a class="toc-link" href="#transform-structured-eliminate-empty-tensors">transform.structured.eliminate_empty_tensors</a></li>
+    <li><a class="toc-link" href="#transform-structured-flatten-elementwise">transform.structured.flatten_elementwise</a></li>
+    <li><a class="toc-link" href="#transform-structured-fuse">transform.structured.fuse</a></li>
+    <li><a class="toc-link" href="#transform-structured-fuse-into-containing-op">transform.structured.fuse_into_containing_op</a></li>
+    <li><a class="toc-link" href="#transform-structured-generalize">transform.structured.generalize</a></li>
+    <li><a class="toc-link" href="#transform-structured-gpu-map-copy-to-threads">transform.structured.gpu.map_copy_to_threads</a></li>
+    <li><a class="toc-link" href="#transform-structured-hoist-pad">transform.structured.hoist_pad</a></li>
+    <li><a class="toc-link" href="#transform-structured-hoist-pad-build-packing-loop-nest">transform.structured.hoist_pad.build_packing_loop_nest</a></li>
+    <li><a class="toc-link" href="#transform-structured-hoist-redundant-vector-broadcasts">transform.structured.hoist_redundant_vector_broadcasts</a></li>
+    <li><a class="toc-link" href="#transform-structured-hoist-redundant-vector-transfers">transform.structured.hoist_redundant_vector_transfers</a></li>
+    <li><a class="toc-link" href="#transform-structured-insert-slice-to-copy">transform.structured.insert_slice_to_copy</a></li>
+    <li><a class="toc-link" href="#transform-structured-interchange">transform.structured.interchange</a></li>
+    <li><a class="toc-link" href="#transform-structured-linalg-copy-to-memref">transform.structured.linalg_copy_to_memref</a></li>
+    <li><a class="toc-link" href="#transform-structured-lower-pack">transform.structured.lower_pack</a></li>
+    <li><a class="toc-link" href="#transform-structured-lower-unpack">transform.structured.lower_unpack</a></li>
+    <li><a class="toc-link" href="#transform-structured-match">transform.structured.match</a></li>
+    <li><a class="toc-link" href="#transform-structured-multitile-sizes">transform.structured.multitile_sizes</a></li>
+    <li><a class="toc-link" href="#transform-structured-pack">transform.structured.pack</a></li>
+    <li><a class="toc-link" href="#transform-structured-pack-greedily">transform.structured.pack_greedily</a></li>
+    <li><a class="toc-link" href="#transform-structured-pack-transpose">transform.structured.pack_transpose</a></li>
+    <li><a class="toc-link" href="#transform-structured-pad">transform.structured.pad</a></li>
+    <li><a class="toc-link" href="#transform-structured-pad-tiling-interface">transform.structured.pad_tiling_interface</a></li>
+    <li><a class="toc-link" href="#transform-structured-promote">transform.structured.promote</a></li>
+    <li><a class="toc-link" href="#transform-structured-promote-tensor">transform.structured.promote_tensor</a></li>
+    <li><a class="toc-link" href="#transform-structured-replace">transform.structured.replace</a></li>
+    <li><a class="toc-link" href="#transform-structured-rewrite-in-destination-passing-style">transform.structured.rewrite_in_destination_passing_style</a></li>
+    <li><a class="toc-link" href="#transform-structured-scalarize">transform.structured.scalarize</a></li>
+    <li><a class="toc-link" href="#transform-structured-specialize">transform.structured.specialize</a></li>
+    <li><a class="toc-link" href="#transform-structured-split">transform.structured.split</a></li>
+    <li><a class="toc-link" href="#transform-structured-split-reduction">transform.structured.split_reduction</a></li>
+    <li><a class="toc-link" href="#transform-structured-tile-reduction-using-for">transform.structured.tile_reduction_using_for</a></li>
+    <li><a class="toc-link" href="#transform-structured-tile-reduction-using-forall">transform.structured.tile_reduction_using_forall</a></li>
+    <li><a class="toc-link" href="#transform-structured-tile-using-for">transform.structured.tile_using_for</a></li>
+    <li><a class="toc-link" href="#transform-structured-tile-using-forall">transform.structured.tile_using_forall</a></li>
+    <li><a class="toc-link" href="#transform-structured-transpose-conv2d">transform.structured.transpose_conv2d</a></li>
+    <li><a class="toc-link" href="#transform-structured-transpose-matmul">transform.structured.transpose_matmul</a></li>
+    <li><a class="toc-link" href="#transform-structured-vectorize">transform.structured.vectorize</a></li>
+    <li><a class="toc-link" href="#transform-structured-vectorize-children-and-apply-patterns">transform.structured.vectorize_children_and_apply_patterns</a></li>
+    <li><a class="toc-link" href="#transform-structured-winograd-conv2d">transform.structured.winograd_conv2d</a></li>
+    <li><a class="toc-link" href="#transform-tensor-make-loop-independent">transform.tensor.make_loop_independent</a></li>
+    <li><a class="toc-link" href="#transform-tune-alternatives">transform.tune.alternatives</a></li>
+    <li><a class="toc-link" href="#transform-tune-knob">transform.tune.knob</a></li>
+    <li><a class="toc-link" href="#transform-type-conversion-tensor-cast-shape-dynamic-dims">transform.type_conversion.tensor.cast_shape_dynamic_dims</a></li>
+    <li><a class="toc-link" href="#transform-verify">transform.verify</a></li>
+    <li><a class="toc-link" href="#transform-with-pdl-patterns">transform.with_pdl_patterns</a></li>
+    <li><a class="toc-link" href="#transform-yield">transform.yield</a></li>
+  </ul>
+</aside>
+
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

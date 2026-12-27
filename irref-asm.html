@@ -1,0 +1,534 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Inline assembly — IR reference</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-book">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="irref.html">IR reference</a><span class="crumb-sep">/</span><span class="crumb-current">Inline assembly</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="nav-group">
+  <div class="nav-group-title"><a href="ir.html">The IR guide</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="ir-getting-started.html"><span class="nav-link-name">Getting started with DIL</span></a></li>
+    <li><a class="nav-link" href="ir-syntax.html"><span class="nav-link-name">The two syntaxes</span></a></li>
+    <li><a class="nav-link" href="ir-values-and-types.html"><span class="nav-link-name">Values and types</span></a></li>
+    <li><a class="nav-link" href="ir-control-flow.html"><span class="nav-link-name">Control flow</span></a></li>
+    <li><a class="nav-link" href="ir-memory.html"><span class="nav-link-name">Memory</span></a></li>
+    <li><a class="nav-link" href="ir-attributes.html"><span class="nav-link-name">Attributes with a meaning</span></a></li>
+    <li><a class="nav-link" href="ir-passes.html"><span class="nav-link-name">Passes and pipelines</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="irref.html">IR reference</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="irref-overview.html"><span class="nav-link-name">DIL language reference</span></a></li>
+    <li><a class="nav-link" href="irref-lexical.html"><span class="nav-link-name">Lexical structure</span></a></li>
+    <li><a class="nav-link" href="irref-types.html"><span class="nav-link-name">Types</span></a></li>
+    <li><a class="nav-link" href="irref-attributes.html"><span class="nav-link-name">Attributes</span></a></li>
+    <li><a class="nav-link" href="irref-aliases.html"><span class="nav-link-name">Aliases</span></a></li>
+    <li><a class="nav-link" href="irref-operations.html"><span class="nav-link-name">Operations</span></a></li>
+    <li><a class="nav-link" href="irref-grammar.html"><span class="nav-link-name">Grammar</span></a></li>
+    <li><a class="nav-link" href="irref-affine.html"><span class="nav-link-name">Affine maps and sets</span></a></li>
+    <li><a class="nav-link" href="irref-panics.html"><span class="nav-link-name">Panics, format strings and capture tables</span></a></li>
+    <li><a class="nav-link" href="irref-generics.html"><span class="nav-link-name">Generics (rewrite)</span></a></li>
+    <li><a class="nav-link is-active" href="irref-asm.html"><span class="nav-link-name">Inline assembly</span></a></li>
+    <li><a class="nav-link" href="irref-gpu.html"><span class="nav-link-name">GPU kernels</span></a></li>
+    <li><a class="nav-link" href="irref-stdlib.html"><span class="nav-link-name">The first dialects: <code>arith</code> and <code>func</code></span></a></li>
+    <li><a class="nav-link" href="irref-verify.html"><span class="nav-link-name">Checking and the standard pipeline</span></a></li>
+    <li><a class="nav-link" href="irref-verification.html"><span class="nav-link-name">Verification (design; phases 0 to 2 built, phase 3 started)</span></a></li>
+    <li><a class="nav-link" href="irref-declarative.html"><span class="nav-link-name">Declarative op descriptions</span></a></li>
+    <li><a class="nav-link" href="irref-dialects.html"><span class="nav-link-name">Writing a dialect</span></a></li>
+    <li><a class="nav-link" href="irref-builder.html"><span class="nav-link-name">The builder</span></a></li>
+    <li><a class="nav-link" href="irref-converter.html"><span class="nav-link-name">From text to IR: the converter</span></a></li>
+    <li><a class="nav-link" href="irref-recovery.html"><span class="nav-link-name">Error recovery</span></a></li>
+    <li><a class="nav-link" href="irref-testing.html"><span class="nav-link-name">Testing</span></a></li>
+    <li><a class="nav-link" href="irref-vm.html"><span class="nav-link-name">The VM</span></a></li>
+    <li><a class="nav-link" href="irref-jit.html"><span class="nav-link-name">The JIT</span></a></li>
+    <li><a class="nav-link" href="irref-differences.html"><span class="nav-link-name">Differences from MLIR, planned work, limits</span></a></li>
+    <li><a class="nav-link" href="irref-leftovers.html"><span class="nav-link-name">Leftovers: known limitations and caveats</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="ops.html">IR operations</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="op-acc.html"><span class="nav-link-name">acc</span></a></li>
+    <li><a class="nav-link" href="op-affine.html"><span class="nav-link-name">affine</span></a></li>
+    <li><a class="nav-link" href="op-amdgpu.html"><span class="nav-link-name">amdgpu</span></a></li>
+    <li><a class="nav-link" href="op-arith.html"><span class="nav-link-name">arith</span></a></li>
+    <li><a class="nav-link" href="op-arm_neon.html"><span class="nav-link-name">arm_neon</span></a></li>
+    <li><a class="nav-link" href="op-arm_sme.html"><span class="nav-link-name">arm_sme</span></a></li>
+    <li><a class="nav-link" href="op-arm_sve.html"><span class="nav-link-name">arm_sve</span></a></li>
+    <li><a class="nav-link" href="op-array.html"><span class="nav-link-name">array</span></a></li>
+    <li><a class="nav-link" href="op-asm.html"><span class="nav-link-name">asm</span></a></li>
+    <li><a class="nav-link" href="op-async.html"><span class="nav-link-name">async</span></a></li>
+    <li><a class="nav-link" href="op-bufferization.html"><span class="nav-link-name">bufferization</span></a></li>
+    <li><a class="nav-link" href="op-builtin.html"><span class="nav-link-name">builtin</span></a></li>
+    <li><a class="nav-link" href="op-cf.html"><span class="nav-link-name">cf</span></a></li>
+    <li><a class="nav-link" href="op-complex.html"><span class="nav-link-name">complex</span></a></li>
+    <li><a class="nav-link" href="op-contract.html"><span class="nav-link-name">contract</span></a></li>
+    <li><a class="nav-link" href="op-coro.html"><span class="nav-link-name">coro</span></a></li>
+    <li><a class="nav-link" href="op-dyn.html"><span class="nav-link-name">dyn</span></a></li>
+    <li><a class="nav-link" href="op-emitc.html"><span class="nav-link-name">emitc</span></a></li>
+    <li><a class="nav-link" href="op-func.html"><span class="nav-link-name">func</span></a></li>
+    <li><a class="nav-link" href="op-gen.html"><span class="nav-link-name">gen</span></a></li>
+    <li><a class="nav-link" href="op-gpu.html"><span class="nav-link-name">gpu</span></a></li>
+    <li><a class="nav-link" href="op-index.html"><span class="nav-link-name">index</span></a></li>
+    <li><a class="nav-link" href="op-irdl.html"><span class="nav-link-name">irdl</span></a></li>
+    <li><a class="nav-link" href="op-layout.html"><span class="nav-link-name">layout</span></a></li>
+    <li><a class="nav-link" href="op-linalg.html"><span class="nav-link-name">linalg</span></a></li>
+    <li><a class="nav-link" href="op-llvm.html"><span class="nav-link-name">llvm</span></a></li>
+    <li><a class="nav-link" href="op-math.html"><span class="nav-link-name">math</span></a></li>
+    <li><a class="nav-link" href="op-memref.html"><span class="nav-link-name">memref</span></a></li>
+    <li><a class="nav-link" href="op-mpi.html"><span class="nav-link-name">mpi</span></a></li>
+    <li><a class="nav-link" href="op-nvgpu.html"><span class="nav-link-name">nvgpu</span></a></li>
+    <li><a class="nav-link" href="op-nvvm.html"><span class="nav-link-name">nvvm</span></a></li>
+    <li><a class="nav-link" href="op-omp.html"><span class="nav-link-name">omp</span></a></li>
+    <li><a class="nav-link" href="op-pdl.html"><span class="nav-link-name">pdl</span></a></li>
+    <li><a class="nav-link" href="op-pdl_interp.html"><span class="nav-link-name">pdl_interp</span></a></li>
+    <li><a class="nav-link" href="op-quant.html"><span class="nav-link-name">quant</span></a></li>
+    <li><a class="nav-link" href="op-rewrite.html"><span class="nav-link-name">rewrite</span></a></li>
+    <li><a class="nav-link" href="op-rocdl.html"><span class="nav-link-name">rocdl</span></a></li>
+    <li><a class="nav-link" href="op-scf.html"><span class="nav-link-name">scf</span></a></li>
+    <li><a class="nav-link" href="op-shape.html"><span class="nav-link-name">shape</span></a></li>
+    <li><a class="nav-link" href="op-shard.html"><span class="nav-link-name">shard</span></a></li>
+    <li><a class="nav-link" href="op-smt.html"><span class="nav-link-name">smt</span></a></li>
+    <li><a class="nav-link" href="op-sparse_tensor.html"><span class="nav-link-name">sparse_tensor</span></a></li>
+    <li><a class="nav-link" href="op-spirv.html"><span class="nav-link-name">spirv</span></a></li>
+    <li><a class="nav-link" href="op-struct.html"><span class="nav-link-name">struct</span></a></li>
+    <li><a class="nav-link" href="op-target.html"><span class="nav-link-name">target</span></a></li>
+    <li><a class="nav-link" href="op-tensor.html"><span class="nav-link-name">tensor</span></a></li>
+    <li><a class="nav-link" href="op-tosa.html"><span class="nav-link-name">tosa</span></a></li>
+    <li><a class="nav-link" href="op-transform.html"><span class="nav-link-name">transform</span></a></li>
+    <li><a class="nav-link" href="op-type.html"><span class="nav-link-name">type</span></a></li>
+    <li><a class="nav-link" href="op-ub.html"><span class="nav-link-name">ub</span></a></li>
+    <li><a class="nav-link" href="op-vcix.html"><span class="nav-link-name">vcix</span></a></li>
+    <li><a class="nav-link" href="op-vector.html"><span class="nav-link-name">vector</span></a></li>
+    <li><a class="nav-link" href="op-wasmssa.html"><span class="nav-link-name">wasmssa</span></a></li>
+    <li><a class="nav-link" href="op-x86.html"><span class="nav-link-name">x86</span></a></li>
+    <li><a class="nav-link" href="op-xegpu.html"><span class="nav-link-name">xegpu</span></a></li>
+    <li><a class="nav-link" href="op-xevm.html"><span class="nav-link-name">xevm</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="book.html">The language →</a></div>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">IR reference</div>
+<h1>Inline assembly</h1>
+<p><code>asm.block</code> embeds machine instructions in IR with an <strong>explicit register interface</strong>. The companion fixture is <code>examples/dil/asm_reference.dil</code>, which uses every feature below; keep the two in step. <code>crates/cli/src/asm.dil</code> has one verified block for each architecture.</p>
+<div class="code-wrap"><pre><code class="lang-dil">%sum = <span class="tok-kw">asm.block</span> aarch64
+         ins(x0 = %a, x1 = %b)          register = SSA value on entry
+         outs(x0 : <span class="tok-type">i64</span>)                 result i is read from this register on exit, typed
+         clobbers(x9, memory)           added to what is inferred from the body
+         volatile
+       {
+         adds x0, x0, x1
+       }</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="the-block">The block</h2>
+<div class="code-wrap"><pre><code class="lang-text">asm.block &lt;arch&gt; [ins(...)] [outs(...)] [clobbers [exact](...)] [volatile] [pure] [readonly]
+                 [attributes {...}] { body }</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Every clause is optional and they may come in any order. The number of results of the op is the number of <code>outs</code> entries, in order.</p>
+<h5 class="sub-heading"><code>ins</code> and <code>outs</code></h5>
+<div class="table-wrap"><table><thead><tr><th>Clause</th><th>Entry</th><th>Meaning</th></tr></thead><tbody>
+<tr><td><code>ins</code></td><td><code>x0 = %v</code></td><td>physical register: the value is placed there before the body</td></tr>
+<tr><td><code>ins</code></td><td><code>gp64 $a = %v</code></td><td>virtual register of class <code>gp64</code>: the allocator picks one; the body calls it <code>$a</code></td></tr>
+<tr><td><code>outs</code></td><td><code>x0 : i64</code></td><td>result read from the physical register after the body</td></tr>
+<tr><td><code>outs</code></td><td><code>gp64 $r : i64</code></td><td>result read from virtual register <code>$r</code></td></tr>
+</tbody></table></div>
+<p>Physical and virtual registers mix in one block. The class word comes from the arch table (<code>gp32 gp64 fp16 fp32 fp64 fp128</code> on aarch64, <code>gp8..gp64 xmm ymm zmm</code> on x86_64, a type word such as <code>f32</code> or <code>pred</code> on PTX). A register that is both an input and an output is written in both clauses.</p>
+<h5 class="sub-heading">Clobbers</h5>
+<p>Clobbers are <strong>inferred</strong> from the body and, optionally, adjusted:</p>
+<div class="table-wrap"><table><thead><tr><th>Spelling</th><th>Result</th></tr></thead><tbody>
+<tr><td>(no clause)</td><td>inferred only</td></tr>
+<tr><td><code>clobbers(x9, memory)</code></td><td>inferred set plus these</td></tr>
+<tr><td><code>clobbers exact(x9, nzcv)</code></td><td>exactly this list; inference is off</td></tr>
+<tr><td><code>clobbers exact()</code></td><td>asserts nothing is clobbered</td></tr>
+</tbody></table></div>
+<p>Inference rule (a verifier/analysis, not the parser):</p>
+<div class="code-wrap"><pre><code class="lang-text">inferred = registers the body writes, minus those listed in outs
+         + the implicit registers an instruction writes (nzcv, eflags, ...)
+         + memory, when any instruction may store</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>An <code>ins</code> register the body writes but does not return counts as clobbered (its input value is destroyed). Virtual registers never clobber. The data comes from the ISA blob: each instruction form knows its destination operands, implicit defs and may-load/may-store flags.</p>
+<p>A <code>.inst</code> word is opaque: a body containing one cannot be fully inferred, so list the effects with <code>clobbers(...)</code> or use <code>clobbers exact(...)</code>. Pseudo registers such as <code>memory</code> and <code>flags</code> are plain words in the list.</p>
+<h5 class="sub-heading">Modifiers</h5>
+<p><code>volatile</code> (never removed or reordered), <code>pure</code> (no side effects, removable), <code>readonly</code> (reads memory only). With none of them the block is conservative: it may read and write memory and is not removed.</p>
+<h5 class="sub-heading">Attributes</h5>
+<p><code>attributes {key = value}</code> is an ordinary attribute dictionary on the op.</p>
+<h2 class="book-heading" id="the-body">The body</h2>
+<div class="code-wrap"><pre><code class="lang-text">body        ::= '{' stmt* '}'
+stmt        ::= label | directive | raw-inst | instruction | ';'
+label       ::= (name | integer | '.' name) ':'
+directive   ::= '.' name operand ((',' | whitespace) operand)*
+raw-inst    ::= '.inst' integer (',' integer)*
+instruction ::= ['@' ['!'] register] prefix* mnemonic [operand (',' operand)*]</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p><strong>Statements end at a newline or <code>;</code>.</strong> This is the only place line breaks matter. A mnemonic with no operands followed by a new line stands alone (<code>ret</code>, <code>rdtsc</code>, <code>nop</code>). Two instructions on one line need <code>;</code>; without it the second is reported as a missing separator (or, if it is a single word, read as an operand: <code>b label</code> is an instruction with a label).</p>
+<p>The grammar is the same for every ISA: <strong>destination first, operands separated by commas, memory in brackets</strong>. That is how x86 (Intel), AArch64, RISC-V and PTX already write it. There is no AT&amp;T mode.</p>
+<h5 class="sub-heading">Operands</h5>
+<div class="table-wrap"><table><thead><tr><th>Operand</th><th>Spellings</th><th>CST node</th></tr></thead><tbody>
+<tr><td>register</td><td><code>x0</code> <code>w1</code> <code>v0.4s</code> <code>v0.s[1]</code> <code>rax</code> <code>zmm0</code> <code>a0</code> <code>$a</code> <code>%r1</code></td><td><code>RegName</code></td></tr>
+<tr><td>immediate</td><td><code>#8</code> <code>8</code> <code>#0xff</code> <code>#-8</code> <code>#1.5</code> <code>-3</code></td><td><code>Literal</code></td></tr>
+<tr><td>symbolic immediate</td><td><code>eq</code> <code>ne</code> <code>ish</code> <code>sy</code></td><td><code>AsmSymImm</code></td></tr>
+<tr><td>shift / extend</td><td><code>lsl #2</code> <code>lsl 2</code> <code>sxtw</code> <code>uxtw #1</code></td><td><code>AsmShift</code></td></tr>
+<tr><td>memory</td><td><code>[x1]</code> <code>[x1, #8]</code> <code>[x1, x2, lsl 3]</code> <code>[x1, #8]!</code> <code>[rbx + rcx*4 + 8]</code> <code>8(a1)</code></td><td><code>AsmMemAddr</code></td></tr>
+<tr><td>register list</td><td><code>{v0.4s, v1.4s}</code> <code>{v0.16b - v3.16b}</code> <code>{%f1, %f2}</code></td><td><code>AsmRegList</code></td></tr>
+<tr><td>label / symbol</td><td><code>done</code> <code>.Lloop</code> <code>1b</code> <code>1f</code> <code>func</code> <code>@sym</code></td><td><code>Name</code> / <code>SymboldRef</code></td></tr>
+<tr><td>decorator</td><td><code>{k1}</code> <code>{z}</code> <code>{rn-sae}</code> behind an operand</td><td><code>AsmDecorator</code></td></tr>
+</tbody></table></div>
+<ul>
+  <li><code>#</code> before an immediate is optional.</li>
+  <li>A float immediate such as <code>#1.5</code> is glued tokens <code>1</code> <code>.</code> <code>5</code> that the CST keeps in one <code>Literal</code>.</li>
+  <li><code>1b</code> / <code>1f</code> are references to the nearest numeric label backward / forward.</li>
+</ul>
+<h5 class="sub-heading">Memory</h5>
+<p>Inside the brackets the components are an expression of <code>+ - *</code> over registers and integers, <strong>or</strong> comma separated components (ARM). A shift keyword (<code>lsl</code>, <code>sxtw</code>) is its own component:</p>
+<div class="code-wrap"><pre><code class="lang-text">[x1]    [x1, #8]    [x1, x2]    [x1, x2, lsl 3]        aarch64
+[rdi]   [rdi + 8]   [rdi + rcx*8 - 16]                 x86_64
+8(a1)   -16(sp)                                        riscv64, mips, powerpc: offset(base)
+[$addr + 16]                                           ptx</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p><code>!</code> after the bracket is pre-indexed writeback (<code>AsmPreIndex</code>). A post-indexed access (<code>[x1], #8</code>) is two operands as written; the arch table says what the second one means.</p>
+<p><strong>The access size is an IR type after the bracket</strong>, needed only where no register fixes the width:</p>
+<div class="code-wrap"><pre><code class="lang-text">mov rax, [rdi] : i64
+mov [rdi] : i32, 1
+movaps xmm0, [rsi] : vector&lt;4xf32&gt;</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>There are no <code>qword</code>/<code>dword</code> keywords: one spelling, taken from the IR.</p>
+<h5 class="sub-heading">Mnemonics, prefixes, predicates</h5>
+<p>A mnemonic is an identifier with glued suffixes kept as written: <code>b.eq</code>, <code>add.s32</code>, <code>ld.global.v4.f32</code>. Prefixes come from the arch table (<code>lock rep repe repz repne repnz xacquire xrelease bnd notrack</code> on x86_64). A predicate guards an instruction: <code>@%p1 mov.f32 ...</code> runs when <code>%p1</code> holds, <code>@!%p1 ...</code> when it does not.</p>
+<h5 class="sub-heading">Labels and directives</h5>
+<p>Labels are local to the block: <code>start:</code>, <code>.Ldone:</code>, <code>1:</code>. A label may share a line with an instruction (<code>1: ldaxr w1, [x0]</code>). Directives start with <code>.</code> (<code>.align 4</code>, <code>.reg .pred %p1</code>, <code>.byte 0x0f, 0x05</code>); their operands may be separated by commas or whitespace.</p>
+<h5 class="sub-heading"><code>.inst</code>: raw encoded words</h5>
+<div class="code-wrap"><pre><code class="lang-text">asm.block aarch64 clobbers exact(memory) volatile { .inst 0xd503437f }
+asm.block aarch64 { .inst 0xd503437f, 0xd503427f }</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Inserts the words as they are, as C, C++ and Rust asm blocks do. Only integer literals are accepted (an error otherwise); the arch's word size is the verifier's check. x86 has no <code>.inst</code>: its encoded bytes are <code>.byte</code>.</p>
+<h2 class="book-heading" id="architectures">Architectures</h2>
+<div class="table-wrap"><table><thead><tr><th>Name</th><th>Source of the table</th></tr></thead><tbody>
+<tr><td><code>aarch64</code> <code>x86_64</code> <code>riscv64</code> <code>mips</code> <code>powerpc</code> <code>arm</code> <code>sparc</code> <code>systemz</code> <code>avr</code> <code>msp430</code> <code>lanai</code> <code>xcore</code> <code>ve</code> <code>loongarch</code> <code>wasm</code></td><td>the ISA blobs in <code>crates/isa/isa_gen/out</code></td></tr>
+<tr><td><code>ptx</code> <code>amdgcn</code></td><td>the ISA blobs too. PTX registers are declared by the program, so any <code>%name</code> is one; AMDGPU registers are <code>v0</code> <code>s7</code> <code>vcc</code> <code>v[0:3]</code></td></tr>
+</tbody></table></div>
+<p>Which target an architecture belongs to: <code>arm</code> is AArch32 (and big-endian ARM), <code>aarch64</code> also covers <code>aarch64_be</code> and <code>arm64_32</code>, <code>sparc</code> covers SPARC32 and SPARC64, <code>wasm</code> both WebAssembly widths (a stack machine: <code>local.get 0</code>, <code>i32.add</code>), <code>loongarch</code> both widths, <code>mips</code> and <code>powerpc</code> both widths.</p>
+<p><code>spirv</code> is checked against the Khronos grammar instead of an LLVM table (see below).</p>
+<p>BPF and Hexagon have no table: their assembly is infix (<code>r1 += r2</code>, <code>r0 = add(r1, r2)</code>), which the mnemonic-first grammar cannot express. An architecture a plugin registers without a table is verified by structure alone: bindings (registers exist, classes exist, none bound twice, virtual registers declared before use), clobbers, and the registers written in the body. Operand counts and register classes need a table.</p>
+<p>A table answers: what kind of word is <code>v0</code> / <code>eq</code> / <code>lsl</code> / <code>done</code> (register, symbolic immediate, shift, or a name), whether a word is an instruction prefix, and whether a word is a register class. It never parses. Blobs are loaded on first use, once per process.</p>
+<p>An unknown architecture is one error (<code>E095</code>) with a suggestion; the body is still parsed with a table that knows no names, so the rest of the tree is complete.</p>
+<h5 class="sub-heading">Adding an architecture</h5>
+<div class="code-wrap"><pre><code class="lang-rust">struct Toy;
+impl AsmArch for Toy {
+    fn name(&amp;self) -&gt; &amp;str { &quot;toy&quot; }
+    fn classify(&amp;self, word: &amp;str) -&gt; AsmWord { /* Register | SymImm | Shift | Name */ }
+    fn is_prefix(&amp;self, word: &amp;str) -&gt; bool { false }
+    fn parse_operand(&amp;self, p: &amp;mut Parser) -&gt; Option&lt;CompletedMarker&gt; { None } // exotic syntax
+}
+ctx.extension::&lt;AsmArchs&gt;().register(Arc::new(Toy));          // or register_lazy</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="verification">Verification</h2>
+<p>The dialect verifier (<code>verify-dialects</code>, the last pass of the standard pipeline: see <a href="irref-verify.html"><code>verify</code></a>) checks every <code>asm.block</code> against its architecture's table:</p>
+<ul>
+  <li>the architecture exists and is the module's target; a block for another one is reported with how</li>
+</ul>
+<p>to guard it (a <code>target</code> function attribute or a <code>target.if</code>);</p>
+<ul>
+  <li><code>ins</code>/<code>outs</code>: physical registers exist, none is bound twice as an input, a virtual register has a</li>
+</ul>
+<p>class that exists, and no name is declared twice;</p>
+<ul>
+  <li><code>clobbers</code>: registers, or <code>memory</code> and the flag registers;</li>
+  <li>each instruction: its prefixes belong to the architecture, its mnemonic is in the table (the</li>
+</ul>
+<p>nearest one is suggested if not), every register named exists (a virtual one was declared), and the operands fit some form of the mnemonic (the count always; register classes where the table's form is shaped like the text);</p>
+<ul>
+  <li>the instruction exists on the target's core: LLVM's table says which features an instruction</li>
+</ul>
+<p>needs (<code>fma</code> for <code>vfmadd231ps</code>, <code>lse</code> for <code>ldadd</code>, <code>dotprod</code> for <code>sdot</code>), and the module's target says which it has (the core it names, <code>:cpu,+feature</code>, or the host's CPU for <code>native</code>). When no encoding of the mnemonic is available the finding names what is missing and how to fix it: guard the block with <code>target.if {feature = &quot;...&quot;} { ... }</code>, or compile for a core that has it. A feature nothing is known about for the target is taken as present, so an instruction is never called unavailable for a reason that cannot be checked, and device code (<code>ptx</code>, <code>amdgcn</code>) is not judged against the module's target, which is not its own;</p>
+<ul>
+  <li>a block for <code>ptx</code> or <code>amdgcn</code> may name its chip with a <code>cpu</code> attribute, and its instructions are</li>
+</ul>
+<p>judged against that chip's features (an unknown chip is an error);</p>
+<ul>
+  <li>a bound value fits its register: an <code>i64</code> cannot be bound to a 32-bit register (<code>w0</code>, <code>eax</code>, a <code>gp32</code></li>
+</ul>
+<p>class). A width the table does not know is not checked;</p>
+<ul>
+  <li>an immediate fits the encoding, where LLVM's operand class says how many bits it has</li>
+</ul>
+<p>(<code>addi a0, a0, 2048</code> on RISC-V holds <code>-2048</code> to <code>2047</code>; <code>lui</code> holds <code>0</code> to <code>1048575</code>). This is generated for RISC-V and AArch64; x86 immediates are not ranged, because the assembler picks the encoding. The displacement of a memory operand (<code>lw a0, 2048(a1)</code>) is checked the same way, a RISC-V shift amount holds <code>0</code> to <code>63</code>, and an AArch64 <code>lsl</code>/<code>lsr</code>/<code>asr</code>/<code>ror</code> amount must be less than the width of the register it shifts;</p>
+<ul>
+  <li>labels are not defined twice.</li>
+</ul>
+<p>A finding only the table makes (an unknown mnemonic, an operand count) is a warning unless the run is strict, because the tables list encodings and not the aliases an assembler also takes. Every finding says how to write it right. Not checked: immediates on architectures other than RISC-V and AArch64, and memory operands with a scaled, shifted or symbolic term.</p>
+<p>Tables are generated from LLVM's TableGen data (<code>crates/isa/isa_gen</code>), so they are as complete as LLVM's instruction definitions; two architectures need a note. PTX registers are declared by the program (<code>.reg .f32 %f&lt;10&gt;</code>), so any <code>%name</code> is accepted. AMDGPU registers are <code>v0</code>, <code>s7</code>, <code>a3</code>, <code>ttmp3</code>, ranges (<code>v[0:3]</code>) and the named ones (<code>vcc</code>, <code>exec</code>, <code>m0</code>).</p>
+<p><code>RegionKind::Asm</code> bodies have no terminators, no dominance, no forward uses, no block arguments, and their labels and symbols are local. No SSA value appears in the body: values enter only through <code>ins</code>.</p>
+<p>An example for every architecture, each in a function that keeps it to its own target, is <code>crates/cli/src/asm.dil</code>.</p>
+<h5 class="sub-heading">SPIR-V</h5>
+<p>LLVM has no SPIR-V assembler, so <code>spirv</code> reads the Khronos grammar (<code>spirv.core.grammar.json</code>, 878 instructions, via <code>isa_gen/tools/spirv_table.py</code>). An instruction is written result-first, as the SPIR-V assembler does, or in the operand order of the grammar (type, result, operands); operands are separated by spaces or commas, and the printer keeps the form it was written in:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%sum = OpIAdd %int %x %y            result first
+OpIAdd %int, %sum, %x, %y           the grammar's order
+%p = OpTypePointer Function %int    an enumerant is a bare word
+OpDecorate %sum Location <span class="tok-num">0</span>          after an enumerant with parameters the rest is not checked</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Checked: the opcode (a warning if unknown, since extensions add opcodes), the operand count, the kind of each operand (an id, an integer, a string, a value of the enum), that an instruction without a result is not given one, and that an id is defined before its use (an id nothing defines is an error; a forward use is a warning, as only some instructions allow it) and that every result is defined. Not checked: types, capabilities and extensions, the module layout, and extended instruction sets (<code>OpExtInst</code>).</p>
+<h2 class="book-heading" id="interpreter-vm-jit">Interpreter, VM, JIT</h2>
+<p>An asm block is native code, and the VM cannot interpret it. It runs it anyway by compiling the block, and only the block, to a small native function when the interpreter first reaches it (<code>vm::asm</code>): no pass runs, the assembly goes straight to LLVM as one inline-asm call (about 0.8 ms a block in a release build), and the function is kept for the next time. It is a boxed entry with a slot for each result, so what can go in and out is every integer up to 128 bits, every float (<code>f16</code>, <code>bf16</code>, <code>f32</code>, <code>f64</code>, x87 <code>f80</code>, <code>f128</code>, <code>ppc_f128</code>, the last three as the integer of their bits), pointers and fixed vectors of those, not only what the C ABI has.</p>
+<p>A value that is not a register cannot be bound: a memref, a struct or an array is an error (<code>E198</code>) that says what to do instead (<code>memref.extract_aligned_pointer_as_index</code> for its address, <code>struct.extract</code> for a field).</p>
+<p>Whoever builds the VM installs the compiler that does this (<code>Vm::set_asm_compiler</code>; <code>dark_lang_mlir::asm_jit::AsmJit</code> is one, and <code>AsmJit::lazy()</code> makes its JIT only when the first block runs; <code>dark-dbg</code> installs it). Without one, running a block is an error that says so.</p>
+<p>A block can only run on its own architecture, and the error says so. To check one for another architecture, <code>AsmJit::assemble(spec, triple)</code> assembles it to an object for that target with LLVM's own assembler (an unknown instruction, a bad operand or a label that is not local is an error). The ignored test <code>blocks_run_under_qemu_in_docker</code> goes further: it links such objects with a small C program in an Alpine container per architecture (amd64, riscv64, arm64) and runs them, labels and a loop included.</p>
+<p>The JIT, when it compiles a whole function, makes the block <code>llvm.inline_asm</code> in place (below), so tiering a function that has a block costs no extra. The VM's own code keeps blocks as they are: the interpreter never lowers them.</p>
+<h2 class="book-heading" id="cst-nodes">CST nodes</h2>
+<p><code>AsmBindingList</code>, <code>AsmBinding</code>, <code>ClobberList</code>, <code>AsmBody</code>, <code>AsmInst</code>, <code>AsmRawInst</code>, <code>AsmPrefix</code>, <code>AsmPredicate</code>, <code>AsmLabel</code>, <code>AsmDirective</code>, <code>RegName</code>, <code>AsmMemAddr</code>, <code>AsmPreIndex</code>, <code>AsmRegList</code>, <code>AsmShift</code>, <code>AsmSymImm</code>, <code>AsmDecorator</code>.</p>
+<h2 class="book-heading" id="llvm-inline-assembly-asm-to-llvm">LLVM inline assembly (<code>asm-to-llvm</code>)</h2>
+<p>The JIT is MLIR to LLVM, which assembles inline asm itself, so nothing here encodes instructions. <code>asm-to-llvm</code> turns an <code>asm.block</code> into <code>llvm.inline_asm</code> with <code>asm_string</code>, <code>constraints</code>, <code>has_side_effects</code> and, for x86, <code>asm_dialect = &quot;intel&quot;</code> (the dialect parses Intel syntax and LLVM takes it as is: no AT&amp;T conversion). A fixed register is the constraint <code>{x0}</code> (<code>={x0}</code> for an output) and is named in the text; a virtual register (<code>$a</code>) is a register LLVM picks (<code>r</code>, <code>w</code>, <code>f</code>, <code>x</code> by class) and the text says <code>${n}</code>, outputs numbered first, one that is bound in both <code>ins</code> and <code>outs</code> tied. A memory operand's <code>: i64</code> is the size keyword on x86 (<code>qword ptr [rbx + 8]</code>). A label the block defines gets <code>${:uid}</code> appended so the block can be inlined twice. <code>clobbers</code> are written as they are (<code>cc</code>, <code>nzcv</code>, <code>eflags</code> become the target's flags register), and what the body writes is added to them (unless the block says <code>clobbers exact(...)</code>): the first <code>num_defs</code> operands of each instruction (from the table, narrowed to the forms that take the written registers, without the write-back forms unless the text writes back), a write-back or post-indexed base register, the implicit definitions (flags, <code>rdx:rax</code>), <code>memory</code> for a store, a call (with the link register), a raw <code>.inst</code> word, a directive or an instruction the table does not know. A register that is an output is not a clobber, <code>w3</code> clobbers <code>x3</code>, the zero registers and the stack pointer are never clobbers, and writing a virtual register that is only an input is reported (E188), since LLVM assumes inputs survive. A block with several outputs gets the one struct <code>llvm.inline_asm</code> returns (<code>!llvm.struct&lt;(i64, i64)&gt;</code>, from the <code>llvm</code> dialect in <code>dialects/llvm</code>) taken apart by <code>llvm.extractvalue</code>; an output that shares no register with an input is early-clobber (<code>=&amp;r</code>), since the body writes it while it may still read the inputs. <code>spirv</code> and <code>wasm</code> are reported (E187). Device assembly (<code>ptx</code>, <code>amdgcn</code>) in a host function is reported too (E191, &quot;this is device assembly and the code is for the host&quot;): it belongs in the body of a gpu kernel, which is compiled for the device; handed to the host's backend it would name registers the host does not have, and LLVM exits the process on that. The pass is not in <code>LOWER</code>: it is the MLIR path's pass (<code>dark-lang-mlir</code>, <code>frontend::FOR_MLIR</code>), where <code>llvm.inline_asm</code> is printed in MLIR's own syntax and run by LLVM's ORCv2 JIT (see <code>crates/mlir</code>).</p>
+<h2 class="book-heading" id="the-lowering-for-the-jit-lower-to-mlir">The lowering for the JIT (<code>lower-to-mlir</code>)</h2>
+<p>The VM gets the IR lowered (<code>lowers_to</code>, <code>lowering_patterns</code>). The JIT takes it as it is and hands it to MLIR, which has most of the dialects. What it does not have is converted through hooks of <code>IrDialect</code> that the dialect owns; no pass names a dialect:</p>
+<ul>
+  <li><code>mlir_ops</code>: the ops of the dialect that MLIR has (<code>arith</code>, <code>cf</code>, <code>func</code>, <code>scf</code>, <code>math</code>, <code>vector</code>, <code>memref</code>, <code>tensor</code>, <code>affine</code>, <code>ub</code>, <code>builtin</code>, <code>llvm</code> list theirs; <code>memref</code> leaves out its three that are ours, <code>field</code>, <code>descriptor</code> and <code>from_descriptor</code>). An op not listed has to be lowered before the module is built;</li>
+  <li><code>mlir_lowers_to</code>: where an op of the dialect that MLIR does not have is lowered first, in order of preference (default: the VM's <code>lowers_to</code>); a dialect says otherwise when a target suits MLIR better;</li>
+  <li><code>lower_to_mlir</code>: rewrites the dialect's ops into ops MLIR has, before any type changes (<code>struct</code> and <code>asm</code> have one);</li>
+  <li><code>mlir_type</code>: how a type is written (the IR's address type is <code>!llvm.ptr</code>, a struct <code>!llvm.struct&lt;(…)&gt;</code>); the types nested in functions, memrefs and</li>
+</ul>
+<p>vectors follow, in values, block arguments and attributes;</p>
+<ul>
+  <li><code>mlir_op_attrs</code>: edits the attributes MLIR gets on one of the dialect's ops, in the terms of <code>ir::mlir::MlirAttr</code> (an integer of a type, a string, an array, <code>array&lt;i32: …&gt;</code>, an affine map, an attribute of the IR as it is). It runs when the module is built; <code>arith</code> turns a predicate into its integer, <code>cf</code> and <code>memref</code> give the segment sizes of their variadic operand groups, <code>affine</code> the maps of a loop, <code>vector</code> the static position, <code>llvm</code> the alignment, positions and element types, and <code>func</code> the hints for the LLVM function. Each is tested in <code>dil</code>, without MLIR.</li>
+</ul>
+<p><code>lower-to-mlir</code> runs the hooks of every dialect, and <strong>what has no MLIR form is lowered the normal way</strong> (<code>lowers_to</code>, only for those ops) and goes through the hooks again, until nothing is left or nothing changes, and each op that goes this way gets a warning (E190: MLIR may have optimized the original better): <code>memref.field</code> has no form of its own, its normal lowering is an address computed from the layout's byte offset (<code>llvm.getelementptr</code>), and that has one. The attributes each dialect asks for (<code>mlir_op_attrs</code>) are asked once in the pass, so a dialect that cannot make them is a diagnostic at the op (E189). What has neither form is reported (E161): <code>layout</code>/<code>target</code>/<code>type</code> ops that did not fold. The <code>llvm</code> memory ops, the atomics and <code>llvm.mlir.global</code> are MLIR's own ops and cross as they are.</p>
+<p>The details of the converted dialects: the <code>llvm</code> ops (<code>load</code>, <code>store</code>, <code>getelementptr</code>, <code>alloca</code>, <code>mlir.zero</code>, <code>ptrtoint</code>, <code>inttoptr</code>, <code>atomicrmw</code>, <code>cmpxchg</code>, <code>mlir.global</code>, <code>mlir.addressof</code>) are MLIR's own and cross as they are, with their <code>alignment</code> and <code>elem_type</code> attributes; an <code>index</code> used as a <code>getelementptr</code> index or an <code>alloca</code> count is cast to an integer of the address width first, as MLIR's GEP may not take an <code>index</code>, and a <code>getelementptr</code> of an aggregate with several indices is written as the byte offset the IR's layout gives, so that the JIT and the VM agree. <code>struct.make/extract/insert/unpack</code> are <code>llvm.mlir.undef</code>, <code>insertvalue</code> and <code>extractvalue</code>, a <code>reorder</code> struct listing its fields in layout order so LLVM's layout is the one the IR's is. The dumper writes for MLIR with <code>DumpOptions::mlir</code>: an affine map is <code>affine_map&lt;…&gt;</code> and the affine accesses are in the generic form. <code>strip-ownership</code> and <code>lower-packed</code> run first (<code>dark-lang-mlir</code>'s <code>frontend::FOR_MLIR</code>).</p>
+<h2 class="book-heading" id="modes-purity-and-attributes-for-mlir">Modes, purity and attributes for MLIR</h2>
+<p><code>export-facts</code> and <code>strip-ownership</code> run before <code>lower-to-mlir</code> (<code>frontend::FOR_MLIR</code>), and the <code>func</code> dialect's <code>mlir_attrs</code> hook hands the result to MLIR: a <code>!llvm.ptr</code> parameter keeps its hints as dialect attributes (<code>llvm.noalias</code>, <code>llvm.readonly</code>, <code>llvm.nocapture</code>, <code>llvm.writeonly</code>: <code>own</code> is <code>noalias</code>, <code>borrow</code> is <code>readonly nocapture</code>, <code>mut</code> is <code>noalias nocapture</code>, <code>out</code> is <code>noalias writeonly nocapture</code>); a <strong>memref</strong> parameter is expanded by MLIR into its descriptor and MLIR drops the parameter's attributes, so the hints are recorded as <code>dark.pointer_hints</code> (the index of the aligned pointer in the expanded argument list) and <code>dark-lang-mlir</code> puts them on the LLVM function when it translates the module; a <code>pure</code> function (<code>memory = &quot;none&quot;</code> or <code>&quot;read&quot;</code>) becomes <code>dark.memory</code>, which LLVM writes <code>memory(none)</code> or <code>memory(argmem: read)</code>. The module carries <code>llvm.target_triple</code> (and the width of <code>index</code> when it is not 64 bits). The alignment of an access is the <code>alignment</code> attribute of <code>llvm.load</code>/<code>llvm.store</code>. Attributes are interned, so ops with equal attributes share a dictionary: every conversion builds a new value for the op and does not change the shared one (tested). Known gap: the purity check counts a <code>llvm.load</code> as an effect, so a <code>pure</code> function cannot read through a <code>!llvm.ptr</code> parameter (a <code>memref</code> it can).</p>
+<h2 class="book-heading" id="the-module-is-built-not-printed-dark-lang-mlir-build">The module is built, not printed (<code>dark-lang-mlir::build</code>)</h2>
+<p>No MLIR text is written or read. The IR becomes an MLIR module with MLIR's builder API (<code>melior</code>): each op is an <code>OperationBuilder</code> with its name, operands (and the arguments of its successors), result types, attributes, regions and successors; blocks of a region are created before the ops that branch to them; values are tracked by their MLIR handles. Types and attributes are made by their constructors: integer, float, index, function, <code>memref</code>, tensor, complex, vector (scalable too), the <code>llvm</code> pointer and struct types; typed integers, floats, strings, symbols, arrays, dictionaries, dense elements (from the packed bytes), and affine maps and integer sets, built expression by expression. The passes are added through the pass manager's API (<code>canonicalize</code>, <code>lower-affine</code>, <code>scf-to-cf</code>, <code>convert-to-llvm</code>, <code>reconcile-unrealized-casts</code>). A test checks that the bridge's sources contain no call that parses MLIR text.</p>
+<p>The IR names the attributes of MLIR's ops as MLIR does, so most pass straight through; where MLIR wants otherwise the dialect that owns the op says so (<code>mlir_op_attrs</code>: the integer of a <code>cmpi</code>/<code>cmpf</code> predicate, <code>operandSegmentSizes</code>, the maps of an <code>affine.for</code>, <code>static_position</code>, the <code>llvm</code> ops' <code>alignment</code>, <code>position</code>, <code>rawConstantIndices</code> and <code>elem_type</code>) and the bridge converts what it is told; it names no op (a test checks). The module carries <code>llvm.target_triple</code>. What cannot be built is an error that names the op, and MLIR verifies the module when it is built.</p>
+<p><strong>Hints are applied to the LLVM function</strong>, not through MLIR. MLIR drops the attributes of a memref parameter when it expands the descriptor and has no constructor for <code>memory(...)</code>, so the <code>func</code> dialect's hook records <code>dark.pointer_hints</code> (the position of the pointer in LLVM's argument list and its <code>llvm.noalias</code>, <code>llvm.readonly</code>, ... ) and <code>dark.memory</code> (<code>0</code> none, <code>1</code> reads its arguments), and <code>orc::translate</code> puts them on the function after MLIR has translated the module (<code>noalias</code>, <code>readonly</code>, <code>writeonly</code>, <code>captures(none)</code>, <code>memory(...)</code>). x86 blocks are wrapped in <code>.intel_syntax noprefix</code> / <code>.att_syntax prefix</code>, since <code>asm_dialect</code> is an enum attribute with no constructor.</p>
+<p>Limits, each reported: a target whose pointer width is not 64 bits (the width of <code>index</code> is a data-layout attribute with no constructor), <code>f80</code>/<code>f128</code>, a memref with a layout or a memory space, a tensor with an encoding, sparse and resource attributes, and no source locations yet.</p>
+<h2 class="book-heading" id="one-ir-two-lowerings-no-clone">One IR, two lowerings (no clone)</h2>
+<p>The JIT's MLIR module is built from the IR <strong>as it is</strong>: each dialect's pure <code>mlir_convert</code> hook describes the ops, types are converted on the fly, and the IR is not changed. Ops with no MLIR form (<code>check-mlir</code> lists them) are lowered on a scratch copy of that one function (<code>fallback_copy</code> + <code>mlir-fallback</code>). Only afterwards is the same IR lowered in place for the VM (<code>LOWER</code>). The shared prefix (<code>export-facts, strip-ownership, lower-packed</code>) is idempotent, so running it before the build and again in <code>LOWER</code> is safe. <code>frontend::compile_both</code> does both steps.</p>
+<h2 class="book-heading" id="shared-runtime-context">Shared runtime context</h2>
+<p><code>dark_lang_common::runtime::Runtime</code> is the one context the VM and the JIT share. It is thread-safe without a global lock:</p>
+<ul>
+  <li>data (<code>add_data</code>, <code>add_dense</code>, <code>add_zeroed</code>) lives in its own aligned heap block, so its address never changes; read-only data is written before its name is published;</li>
+  <li>a function is declared once (<code>declare_function</code>) and called through its <strong>entry cell</strong>, an atomic word. The VM sets it (<code>set_entry</code>); the JIT swaps it to native code with <code>patch_entry(id, expected, native)</code> (compare-and-swap, so a racing patch is never undone). <code>note_call</code> is the counter the tiering heuristic reads;</li>
+  <li><code>exports()</code> lists data by name and each entry cell as <code>name$entry</code>. <code>OrcJit::publish(&amp;runtime)</code> defines those as absolute ORC symbols (once each), so compiled code refers to the same bytes and cells and nothing is copied.</li>
+</ul>
+<p>Wired:</p>
+<ul>
+  <li><code>llvm.mlir.global</code> (and <code>memref.global</code>, which lowers to it on the scratch copy) is built as MLIR's <code>llvm.mlir.global external @name</code>; its bytes (<code>initial_value</code>, zero-padded to <code>bytes</code>) go to the runtime when the module is built with <code>build::build_with(ctx, compiled, Some(&amp;runtime))</code>. <code>constant</code> globals are read-only data, the others writable memory shared with the host. <code>llvm.mlir.addressof</code> takes the address of the symbol.</li>
+  <li>A body-less <code>func.func private @f(...) attributes {runtime}</code> is a function the runtime holds. A <code>func.call @f</code> to it loads the entry cell <code>f$entry</code> (acquire) and calls through it, so a patch from the tiering thread is taken by the next call. Arguments are scalars and pointers only (a memref is an error).</li>
+  <li>Order: build with the runtime, <code>OrcJit::publish(&amp;runtime)</code>, then <code>add_module</code>.</li>
+</ul>
+<h2 class="book-heading" id="tiering">Tiering</h2>
+<p><code>dark_lang_mlir::tier::Tiering</code> decides when a function leaves the VM. <code>Tiering::start(runtime, source, Policy { threshold, level })</code> (the JIT is always native: no target triple is passed, the program is compiled for the machine it runs on) declares the program's functions in the shared runtime; the VM gives each an entry (<code>set_entry</code>) and reports every call with <code>called(id)</code>, which counts it and returns the entry to run. The call that reaches the threshold hands the function to the <code>dark-jit</code> thread, which builds the program's MLIR module once (from its own IR, so the VM's is never shared), publishes the runtime, adds the module to ORC, looks the function up and patches its entry cell with a compare-and-swap. Calls in flight finish on the old entry. A function with the attribute <code>&quot;force-jit&quot;</code> is handed over at start. A failure keeps the function in the VM and is recorded (<code>outcome</code>); it is not retried. Not done: the VM itself does not call <code>called</code> yet, no cooldown or deopt (a native function stays native), and the thread compiles the whole module on the first request.</p>
+<h2 class="book-heading" id="external-functions">External functions</h2>
+<p>A declaration with a <code>lib</code> attribute is patched to a native address when its source is added to the VM (<code>Vm::add_source</code>):</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-kw">func.func</span> private <span class="tok-fn">@strlen</span>(<span class="tok-type">!llvm.ptr</span>) -&gt; <span class="tok-type">i64</span> attributes {lib = <span class="tok-str">&quot;c&quot;</span>, cc = <span class="tok-str">&quot;c&quot;</span>}                       <span class="tok-cmt">// dlopen + dlsym</span>
+<span class="tok-kw">func.func</span> private <span class="tok-fn">@snprintf</span>(<span class="tok-type">!llvm.ptr</span>, <span class="tok-type">i64</span>, <span class="tok-type">!llvm.ptr</span>) -&gt; <span class="tok-type">i32</span> attributes {lib = <span class="tok-str">&quot;c&quot;</span>, cc = <span class="tok-str">&quot;c&quot;</span>, variadic}
+<span class="tok-kw">func.func</span> private <span class="tok-fn">@add3</span>(<span class="tok-type">i64</span>) -&gt; <span class="tok-type">i64</span> attributes {lib = <span class="tok-str">&quot;build/libt.a&quot;</span>, cc = <span class="tok-str">&quot;c&quot;</span>}              <span class="tok-cmt">// static archive, linked by ORC</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p><code>lib</code> is a library name (<code>c</code>, <code>m</code>, <code>libfoo</code>), a file or path, or <code>process</code>; <code>symbol = &quot;...&quot;</code> names the symbol when it differs. Calls use libffi with the declared signature (integers up to 64 bits, <code>f32</code>, <code>f64</code>, <code>!llvm.ptr</code>). A <code>.a</code>/<code>.o</code> file goes to the VM's <code>ObjectLoader</code> (<code>Vm::set_object_loader</code>); <code>dark_lang_mlir::orc::ArchiveLoader</code> is one over ORC's JIT linker, which loads only the members a symbol needs and resolves their own undefined symbols against the process and the loaded code.</p>
+<p>Native code and archives share one JIT: give <code>ArchiveLoader</code> and <code>Tiering::start_with(runtime, Some(jit), ...)</code> the same <code>Arc&lt;OrcJit&gt;</code>, and a function compiled by the tiering thread calls an archive's functions directly. Only the archive and the process's own symbols resolve in JIT code; a dylib other than the process (<code>lib = &quot;foo&quot;, cc = &quot;c&quot;</code>) is VM-only, and <code>symbol = ...</code> renames apply to the VM's call only. Static initializers (<code>__attribute__((constructor))</code>, C++ globals) of an archive run when it is loaded, if the JIT was made with <code>OrcJit::with_platform()</code>: a small C++ shim (<code>crates/mlir/shim/lljit.cpp</code>, built by <code>build.rs</code> with the <code>cc</code> crate) makes an LLJIT with ORC's platform and calls <code>LLJIT::initialize</code>, which LLVM's C API lacks. The platform needs the ORC runtime archive of the LLVM install (<code>liborc_rt*.a</code> under <code>lib/clang/&lt;v&gt;/lib/&lt;os&gt;/</code>; <code>DARK_ORC_RT</code> overrides). A plain <code>OrcJit::new()</code> has no platform and runs no initializers.</p>
+<h2 class="book-heading" id="numbers-in-the-vm">Numbers in the VM</h2>
+<p>A <code>Value</code> carries no type; the op reads it by its type and writes the result normalised to its type (<code>crate::vm::num</code>). Integers of up to 64 bits are the low <code>bits</code> of an <code>i64</code> (the bits above are ignored on reading, zero on writing), so <code>i32</code> addition wraps at 32 bits and <code>ult</code>/<code>slt</code> read the same bits unsigned/signed. Wider integers (<code>i128</code>, <code>i256</code>, ...) are the two's complement pattern as a <code>rug::Integer</code> (<code>Value::Wide</code>). A constant that does not fit its type is an error. Floats of up to 64 bits are an <code>f64</code> rounded to the type after every op (<code>f32</code>, <code>f16</code>, <code>bf16</code> correct for <code>+ - * /</code> because <code>f64</code> has more than twice their precision); <code>f80</code> and <code>f128</code> are <code>rug::Float</code>s of 64 and 113 bits (<code>Value::BigFloat</code>), whose exponent range is MPFR's, so their overflow and subnormals are not emulated. <code>ppc_fp128</code> is not interpreted. Native calls take integers up to 64 bits, <code>f32</code>, <code>f64</code> and pointers; a wide value cannot be passed to C yet. Interpreted ops: the integer arithmetic/bitwise/shift/min/max ops, <code>cmpi</code>, <code>select</code>, <code>extsi</code>/<code>extui</code>/<code>trunci</code>/<code>index_cast(ui)</code>, <code>bitcast</code> (f32/f64 with same-width integers), and the float arithmetic, <code>negf</code>, <code>cmpf</code>, <code>extf</code>/<code>truncf</code>, <code>sitofp</code>/<code>uitofp</code>/<code>fptosi</code>/<code>fptoui</code>. Vectors and tensors are not.</p>
+<h2 class="book-heading" id="the-boxed-entry-and-calling-conventions">The boxed entry and calling conventions</h2>
+<p>For now the VM and the JIT share one calling convention at their boundary, the <strong>boxed entry</strong>: a C function <code>void f$boxed(RawValue *args, RawValue *ret)</code> (<code>dil::vm::boxed</code>), with one 16-byte slot per parameter and one for the result (integers up to 64 bits zero extended in the low word, <code>i128</code> in both, floats as their IEEE bits, pointers as addresses; the types are known to both sides from the signature). Whatever tier a function is in, its entry cell holds such a function:</p>
+<ul>
+  <li><strong>interpreted:</strong> a libffi closure the VM makes (<code>Vm::make_stub</code>) that interprets the function, so native code can call it through the cell;</li>
+  <li><strong>compiled:</strong> the <code>f$boxed</code> wrapper the JIT adds next to every function with a scalar/pointer signature (<code>dark_lang_mlir::boxed</code>), which unpacks the slots, calls <code>f</code> (whose own convention is MLIR's, not shared) and packs the result;</li>
+  <li><strong>external:</strong> a closure that makes the C call.</li>
+</ul>
+<p>So VM to native, native to VM, and native to native through a cell are all the same call. A call to a <code>{runtime}</code> declaration from JIT code allocates the slots, loads the cell and calls it (<code>func/mlir.rs</code>). The tiering thread patches a cell to <code>f$boxed</code>. An error inside a VM function that native code called cannot be returned through the slot: the VM entry keeps it (the first one wins), writes a zero result, and the <code>Vm::call</code> that native code returns to reports it (a thread-local, cleared before each native call).</p>
+<p>Slots by type: integers up to 64 bits in <code>lo</code> (zero above their width); 65 to 128 bits in <code>lo</code>/<code>hi</code>; wider than 128 bits as a pointer in <code>lo</code> to its bytes as memory holds them, in the machine's byte order (on a little endian machine its 64-bit words, least significant first; an argument's buffer belongs to the caller; for a result the caller puts the address of room for the words in the result slot first); <code>f16</code>/<code>bf16</code>/<code>f32</code>/<code>f64</code> as IEEE bits in <code>lo</code>; <code>f80</code> (x87: mantissa in <code>lo</code>, sign and exponent in <code>hi</code>) and <code>f128</code> (binary128 across both).  <code>ppcf128</code> is the high double in <code>lo</code> and the low one in <code>hi</code>. A vector is the address of its lanes laid out as in memory (<code>vm::memory</code>, the C rules): the VM's <code>Kind::Vector</code>, with any element that has a size (integers up to 128 bits, floats of every width), any rank (the lanes are flat), the caller providing room for a result. In the JIT wrapper the lanes are loaded as one flat vector of the integer type memory has them in (an <code>i3</code> lane is a byte, an <code>i1</code> too, an <code>index</code> a 64 bit integer) and turned back, <code>vector.shape_cast</code> making a flat vector of a higher rank. Scalable vectors have no fixed size to pass.</p>
+<p>External functions (<code>lib = ...</code>) carry <code>cc</code> is required: <code>c</code> (the platform's C convention), <code>dark</code> (our own convention: <code>swiftcc</code> at external boundaries, <code>fastcc</code> for internal helpers — see below; the VM has one convention, and an external <code>dark</code> function is treated as <code>c</code>), or a libffi convention of the target (<code>sysv</code>, <code>unix64</code>, <code>win64</code>, <code>gnuw64</code> on x86-64; <code>sysv</code>/<code>aapcs64</code> on aarch64; <code>cdecl</code>, <code>stdcall</code>, <code>fastcall</code>, <code>thiscall</code>, <code>pascal</code>, <code>register</code> on x86; <code>sysv</code>, <code>vfp</code> on arm). One the target lacks is an error listing what it has. Integers wider than 64 bits and <code>f16</code>, <code>bf16</code>, <code>f80</code>, <code>f128</code> travel in the boxed entry but have no libffi type, so they cannot cross a <code>cc</code> boundary. Integer results from C are kept as their low bits (zero above), like every VM integer.</p>
+<h2 class="book-heading" id="the-dark-convention">The <code>dark</code> convention</h2>
+<p>The convention is the <strong>callee's</strong>: a function our own code compiles uses <code>dark</code>, a C function uses <code>c</code>. <code>dark</code> splits external stability from internal freedom (Rust's middle ground + Odin's <code>swiftself</code>):</p>
+<ul>
+  <li><strong>External / public / address-taken functions use LLVM's <code>swiftcc</code></strong> on every target that supports it (<code>x86_64</code> Linux/macOS/Windows, <code>aarch64</code> Linux/macOS/Windows, <code>arm</code>, <code>riscv32</code>/<code>riscv64</code>, <code>ppc64</code>, <code>s390x</code>, <code>wasm32</code>/<code>wasm64</code>), falling back cleanly to <code>ccc</code> on targets without <code>swiftcc</code>. <code>swiftcc</code> provides a dedicated callee-saved <code>swiftself</code> register (<code>r13</code> on x86-64, <code>x20</code> on AArch64 — never touching Apple/Windows' reserved <code>x18</code>) and <strong>4 integer + 4 FP/SIMD return registers</strong> (<code>rax/rdx/rcx/r8</code> and <code>xmm0..xmm3</code> on x86-64 including Windows x64; <code>x0..x3</code> and <code>v0..v3</code> on AArch64), so 24-byte <code>String</code>/<code>Array</code>/<code>Vec3</code> and 32-byte <code>String(ArenaRef)</code>/<code>Vec4</code> return directly in registers with zero stack traffic.</li>
+  <li><strong>Internal / private functions (not exported, address not taken) let LLVM decide (<code>fastcc</code>)</strong>: no external ABI contract is required, so <code>use_dark_convention</code> lowers them to <code>fastcc</code> (omitting <code>swiftself</code> so LLVM's <code>DeadArgElim</code> can strip unused context parameters, and <code>ArgumentPromotion</code>/SROA/TCO/IPRA optimize freely).</li>
+  <li><strong>Context parameter (<code>swiftself</code>)</strong>: DIL IR supports <code>%ctx: !llvm.ptr {swiftself}</code> so a context pointer can travel in the <code>swiftself</code> register (<code>r13</code> on x86-64, <code>x20</code> on AArch64) under <code>swiftcc</code> at external boundaries, falling back to an ordinary trailing <code>ptr</code> on targets without <code>swiftcc</code> and stripping <code>swiftself</code> on internal <code>fastcc</code> functions so LLVM's <code>DeadArgElim</code> can remove unused parameters automatically. <code>@import(&quot;C&quot;)</code>, <code>@gpu</code>, and <code>@contextless</code> functions omit it. *(Exact frontend <code>Context</code> surface is still being finalized.)*</li>
+  <li><strong>Values by mode (integers &amp; structs)</strong>:</li>
+  <li><strong>Scalars &amp; small structs ≤ 16 B</strong> (≤ 2 words: <code>str</code>, <code>Slice</code>, <code>Dyn</code>, <code>Option(i64)</code>) when <code>in</code>/<code>move</code> and not <code>Pinned</code>: split into 1–2 scalar registers (even on Windows x64, avoiding Win64's 8-byte C spill rule).</li>
+  <li><strong>Medium structs 17–32 B</strong> (<code>String</code>, <code>Array</code>, <code>String(ArenaRef)</code>): passed as 1 pointer (<code>readonly noalias</code> for <code>in</code>, indirect caller-slot <code>noalias</code> for <code>move</code>, never starving Windows x64's 4 arg registers); <strong>returned directly in 3–4 registers</strong> under <code>swiftcc</code>.</li>
+  <li><strong>Large structs &gt; 32 B</strong> (e.g., 40-byte <code>String(Dyn(Allocator))</code>), <code>inout</code>, and <code>Pinned</code> types: passed by 1 <code>noalias</code> pointer; returned via hidden <code>sret</code> pointer (NRVO). A projection (<code>-&gt; in T</code>, <code>-&gt; inout T</code>) returns a pointer.</li>
+  <li><strong>SIMD vectors &amp; small matrices (bypass byte-size cutoffs)</strong>:</li>
+  <li><strong>SIMD vectors</strong> (<code>Simd(T, N)</code>, fixed and scalable SVE/RVV): always passed and returned directly in vector registers (<code>xmm</code>/<code>ymm</code>/<code>zmm</code>, <code>v</code>/<code>z</code>, RVV <code>v</code>). On public x86-64 <code>swiftcc</code> boundaries, wide vectors &gt; 128 bits may split into 128-bit chunks for <code>-mcpu</code>-independent ABI stability, while internal <code>fastcc</code> keeps full <code>ymm</code>/<code>zmm</code> registers.</li>
+  <li><strong>Homogeneous Vector Aggregates (HVAs ≤ 4 FP/SIMD elements)</strong> (<code>Vec3</code>, <code>Vec4</code>, <code>Mat2</code>, <code>Mat3</code>, <code>Mat4(f32)</code>): passed and returned directly in up to 4 vector registers (<code>xmm0..xmm7</code> / <code>v0..v7</code> args, <code>xmm0..xmm3</code> / <code>v0..v3</code> returns), so <code>mat4Mul(a, b) -&gt; Mat4</code> runs 100% in SIMD registers with zero memory traffic. Larger matrices (<code>Mat4(f64)</code>, tensors) use <code>ptr</code> / <code>sret</code> / <code>memref</code>.</li>
+  <li><strong>ARM SME <code>ZA</code> tiles</strong>: orthogonal function attributes (<code>aarch64_new_za</code>, <code>aarch64_in_za</code>, <code>aarch64_out_za</code>, <code>aarch64_inout_za</code>, <code>aarch64_preserves_za</code>, <code>aarch64_pstate_sm_enabled</code> / <code>aarch64_pstate_sm_body</code>) compose directly on top of <code>swiftcc</code> / <code>fastcc</code> / <code>ccc</code>. Normal callers receive SME results via <code>sret</code> / <code>memref</code> (<code>aarch64_new_za</code>); SME-to-SME micro-kernels keep tiles live in <code>ZA</code> via <code>aarch64_out_za</code> / <code>aarch64_inout_za</code> / <code>aarch64_in_za</code>.</li>
+  <li><strong>A tuple is a struct</strong> (<code>tuple&lt;A, B&gt;</code> is <code>struct&lt;0: A, 1: B&gt;</code>): the same rules, and a multi-value return is one tuple. Zero-size values (<code>()</code>, a tuple of them, ZST <code>HeapAllocator</code>) have no slot. <code>(A,)</code> is not <code>A</code>.</li>
+  <li><strong>No unwinding</strong>: every function is <code>nounwind</code>, a panic ends the program, and a fallible function returns a <code>Result</code>.</li>
+  <li><strong>At the edges</strong>: <code>cc = &quot;c&quot;</code> is the platform's C ABI (scalars and pointers direct, a struct by value through libffi in the VM; native code does not make that call yet); the VM and native code meet at the boxed entry, which stays C. Nothing that is not a scalar or a pointer crosses a boxed entry, a callback or an exported function.</li>
+</ul>
+<p>The JIT does this now (<code>use_dark_convention</code> in <code>crates/mlir/src/orc.rs</code>, after MLIR's translation, which drops <code>llvm.cconv</code>): public/exported or address-taken defined functions and indirect calls get <code>swiftcc</code> (with <code>ccc</code> fallback on unsupported targets) plus <code>swiftself</code> on marked context parameters and matching direct call sites; private non-address-taken functions get <code>fastcc</code> so LLVM optimizes them freely; <code>$boxed</code> entries and C declarations stay <code>ccc</code>. For scalars on x86-64 and AArch64 <code>swiftcc</code> uses the same leading argument/return registers as C. A host that calls a public <code>f</code> as <code>extern &quot;C&quot;</code> is right only for scalars and pointers without <code>swiftself</code>: anything else goes through <code>f$boxed</code>.</p>
+<h2 class="book-heading" id="memory-structs-and-vectors-in-the-vm">Memory, structs and vectors in the VM</h2>
+<p>After the VM lowering a <code>memref</code> is a <code>struct&lt;alloc, aligned, offset, size.., stride..&gt;</code> and its loads and stores are <code>llvm</code> memory ops, so the VM runs memref (and affine/scf, once lowered) programs on real memory:</p>
+<ul>
+  <li><code>Value::Struct</code> holds the fields in declared order (<code>struct.make</code>/<code>extract</code>/<code>insert</code>/<code>unpack</code>); <code>Value::Vector</code> holds the lanes. A memref argument from the host is a <code>Value::Struct</code> descriptor over an address (<code>Vm::add_buffer</code> gives one).</li>
+  <li><code>llvm.load</code>, <code>llvm.store</code>, <code>llvm.getelementptr</code> (the element type and the indices give the byte offset), <code>llvm.alloca</code>, <code>llvm.ptrtoint</code>, <code>llvm.inttoptr</code> and <code>llvm.mlir.zero</code> read, write and step by the IR type's layout (<code>vm::memory</code>, the same C rules native code uses). <code>llvm.mlir.global</code> data is put in the runtime when the source is added (<code>IrDialect::vm_define</code>), where <code>llvm.mlir.addressof</code> and the JIT find it. <code>llvm.atomicrmw</code> and <code>llvm.cmpxchg</code> are interpreted too (below).</li>
+  <li><code>llvm.alloca</code> is a bump allocation in the thread's <code>dark_lang_adt::sync_bump::SyncBump</code>: a function takes a checkpoint when it starts and restores it when it returns (however it returns), so a whole stack of calls is freed by one cursor move and the chunks are reused.</li>
+  <li>Elementwise <code>arith</code> ops on vectors run the scalar op on every lane (with the lane's own type, so <code>i8</code> lanes wrap at 8 bits); <code>dense&lt;..&gt;</code> vector constants, <code>vector.splat</code>/<code>broadcast</code> (a scalar), <code>extract</code>/<code>insert</code> (one position), <code>extractelement</code>/<code>insertelement</code> and <code>fma</code> are interpreted. Other <code>vector</code> ops and multi-dimensional positions are not.</li>
+</ul>
+<h2 class="book-heading" id="tiering">Tiering</h2>
+<p>The tiering thread compiles the function it was asked for and the functions it calls that are not compiled yet, as one module (<code>build::build_functions</code>); the functions compiled before are only declared there and resolve to the earlier modules in the same JIT. <code>Tiering::deoptimize(id)</code> puts a function back in the VM (its entry goes back to the VM's own, <code>Runtime::revert</code>), and each time it is given up the next try waits for twice as many calls. External functions the VM resolved (<code>dlsym</code>, <code>symbol=</code> renames, libraries other than the process) are defined in the JIT too (<code>ObjectLoader::define</code>), so native code calls them.</p>
+<p>A function with a memref parameter has a boxed entry too: the slot points at the descriptor's words (<code>alloc</code>, <code>aligned</code>, <code>offset</code>, sizes, strides; the VM's lowered struct is the same bytes). The JIT wrapper loads MLIR's descriptor struct from it and casts it to the memref (<code>builtin.unrealized_conversion_cast</code>; the conversion casts it back and the pair cancels). A memref result works the same way (the caller provides room for the descriptor and puts its address in the result slot). A call through an entry cell (<code>{runtime}</code> declaration) takes a memref argument too: the generated code takes the memref apart (<code>memref.extract_strided_metadata</code>, <code>extract_aligned_pointer_as_index</code>) into the descriptor words in a buffer, and rebuilds MLIR's descriptor struct (<code>!llvm.array</code> is a type of the IR's <code>llvm</code> dialect for this) from the words of a memref result.</p>
+<h5 class="sub-heading">Floats LLVM cannot compute with (<code>f80</code>, <code>ppcf128</code>, <code>f128</code>)</h5>
+<p>MLIR's C API cannot make <code>f80</code>/<code>f128</code> (the shim, <code>crates/mlir/shim/lljit.cpp</code>, does: <code>mlir::Float80Type::get</code>, <code>Float128Type::get</code>) or the attributes of the <code>vector</code> dialect (combining kinds and iterator types, by name), and has no <code>ppcf128</code> at all. So the JIT computes with these floats by helpers, <code>dark_lang_dil::vm::emu</code>:</p>
+<ul>
+  <li>An emulated float is carried as an <code>i128</code> of its bits (<code>f80</code> off x86 and <code>ppcf128</code> everywhere; <code>f128</code> stays an <code>fp128</code> and is bitcast around the calls). The type conversion is in <code>MlirTypes</code> (<code>carried_as_integer</code>).</li>
+  <li><code>arith</code> and <code>math</code> ops that need them (every float op for the carried kinds, and for <code>f128</code> the <code>math</code> ops, <code>remf</code>, <code>maximumf</code>/<code>minimumf</code>/<code>maxnumf</code>/<code>minnumf</code>, constants, conversions) are calls of <code>__dark_&lt;f80|ppc|f128&gt;_&lt;op&gt;</code>: all <code>math</code> functions, <code>add</code>/<code>sub</code>/<code>mul</code>/<code>div</code>/<code>rem</code>/<code>neg</code>, the four min/max, <code>cmp</code> by <code>cmpf</code> predicate, <code>fma</code>, <code>fpowi</code>, the four tests (<code>isnan</code> ...), conversions from and to <code>f64</code>, <code>i64</code>/<code>u64</code>, integers of any width (through a buffer of words) and between the three kinds. Each computes with MPFR at 64, 106 or 113 bits, so every result is correctly rounded. <code>vector.reduction</code>, <code>fma</code>, <code>outerproduct</code> and <code>contract</code> on vectors of them are unrolled over the lanes (the shapes are static), and <code>vector.print</code> calls a printer per lane.</li>
+  <li>A module declares the helpers it uses (<code>MlirEmit::helpers</code>), <code>OrcJit::add_builtins</code> defines all of them, and the binary128 routines of the compiler runtime (<code>__addtf3</code>, ... in <code>softfloat.rs</code>, a binary128 travelling in a <code>wide::u8x16</code>, the vector register the C ABI uses for <code>__float128</code>) when the runtime archive lacks them (Apple's arm64 does). On x86 <code>f80</code> is the hardware's.</li>
+</ul>
+<h5 class="sub-heading">Vectors and <code>math</code></h5>
+<p>Every op of <code>vector</code> and of <code>math</code> is interpreted, and compiled: <code>reduction</code>, <code>shuffle</code>, <code>swizzle</code> (dynamic per-lane table lookup, zeroing out-of-range lanes), <code>shape_cast</code>, <code>transpose</code> (any permutation), <code>broadcast</code> (a scalar, or a vector whose dimensions line up with the last ones, a dimension of 1 stretched), <code>fma</code> (fused at the precision of the type), scalable vectors (the VM and native code both run at the machine's <code>vscale</code>: <code>memory::vscale()</code> reads it, 4 on an Apple M4 whose scalable vectors are SME's streaming mode, where the JIT marks each function that has a scalable vector <code>aarch64_pstate_sm_body</code> so it switches mode itself; <code>DARK_VSCALE</code> overrides it), <code>extract</code>/<code>insert</code> at constant positions of any number of leading dimensions, <code>bitcast</code> (through memory, by layout), <code>load</code>/<code>store</code> on a memref descriptor, <code>create_mask</code>, <code>outerproduct</code>, <code>print</code>. One-dimensional vectors of <code>i8</code>, <code>i16</code>, <code>i32</code>, <code>i64</code>, <code>f32</code>, <code>f64</code> that fill a 128, 256 or 512 bit register are held as native SIMD registers (<code>wide</code>, <code>vm/simd.rs</code>): elementwise <code>arith</code> and <code>reduction</code> on them are single vector operations, and every other vector keeps boxed lanes; the two are the same value (equal when their lanes are, readable through <code>Value::lanes</code>). The atomics <code>llvm.atomicrmw</code> and <code>llvm.cmpxchg</code> are compare-and-swap loops on 1, 2, 4 and 8 byte values. <code>transfer_read</code>/<code>transfer_write</code> lay the vector on the last dimensions of a memref descriptor (identity map; lanes past the edge read as the padding and are not written), and <code>contract</code> runs any indexing maps (arbitrary affine expressions of the iteration dimensions, so convolutions too: <code>acc[c] = combine(acc[c], a[a] * b[b])</code> over the iteration space, <code>combine</code> being <code>add</code> or the <code>kind</code> attribute's: <code>mul</code>, <code>and</code>, <code>or</code>, <code>xor</code>, <code>minsi</code>, <code>maxsi</code>, <code>minui</code>, <code>maxui</code> and the float min/max). A transfer's <code>permutation_map</code> may transpose the dimensions or broadcast one (a constant 0). The extent of a dimension of a <code>contract</code> comes from an operand result that is that dimension alone. <code>math</code> runs every op elementwise on scalars and vectors of any rank, floats at the precision of their type with MPFR (correctly rounded) and integers (<code>ctlz</code>, <code>cttz</code>, <code>ctpop</code>, <code>bswap</code>, <code>absi</code>, <code>ipowi</code>) on their patterns of any width. <code>vector.print</code> shows integers as signed numbers of their width, floats as their own type, and one nesting level a dimension, as the runtime does; native code prints through the runner utilities (<code>printI64</code>, <code>printF32</code>, ..., defined by the JIT).</p>
+<p>For the JIT the vector dialect goes through MLIR's own lowerings (<code>vector-to-scf</code> for transfers, <code>vector-to-llvm</code> for the rest: masks, shapes, transposes, products). What MLIR does not take is converted first (<code>vector/mlir.rs</code>): <code>splat</code> is <code>broadcast</code>; <code>extractelement</code>/<code>insertelement</code> are <code>extract</code>/<code>insert</code> with a dynamic position; <code>swizzle</code> lowers to native byte-table intrinsics (<code>tbl1</code>, <code>vtbl2</code>, <code>pshufb</code>, <code>i8x16.swizzle</code>, <code>vrgather.vv</code>, <code>vperm</code>, <code>vshuf.b</code>) or a pure-SSA <code>log2(N)</code> vectorized binary mux tree on all other targets and widths; the permutation, mask, combining kind, iterator types, transfer segment sizes and <code>in_bounds</code> are the attributes MLIR wants; a <code>contract</code> whose indexing maps are not projected permutations (a convolution's <code>d0 + d1</code>) is unrolled over its static iteration space.</p>
+<h2 class="book-heading" id="the-interpreter-s-stack">The interpreter's stack</h2>
+<p>IR-to-IR calls do not recurse in Rust. <code>Vm::run</code> keeps a stack of activations over one register file (<code>Vec&lt;Value&gt;</code>): <code>func.call</code> returns <code>Flow::Call</code>, the loop pushes an activation, <code>func.return</code> pops it and puts the value in the call op's result. Depth is limited by <code>Vm::set_max_depth</code> (default <code>MAX_DEPTH</code> = 1,000,000; <code>calls nested deeper than N</code> is an error, never a crash). Only native code or host functions that call back into the VM nest on the thread's stack (limit 200).</p>
+<p>A function is precompiled once (<code>vm::code::FuncCode</code>, cached in <code>Callable::Ir</code>): each op has its dialect and name cached, each value a slot, each block an index. Plain scalar integer ops (constants, <code>addi/subi/muli/andi/ori/xori</code>, <code>cmpi</code>, <code>cf.br</code>, <code>cf.cond_br</code>, <code>func.return</code>) are <code>Fast</code> instructions that skip the dialect. Allocas of an activation are released with its checkpoint, innermost first.</p>
+<p>Release timings (1M-iteration loop / fib(25) / 5,000-deep recursion): 1.36 s / 348 ms / stack overflow before; 92 ms / 35 ms / 1.4 ms after (a 100,000-element f64 fill+sum: 19 ms). <code>func.call</code> is a <code>Fast</code> op too: the callee is looked up once per call site.</p>
+<h2 class="book-heading" id="on-stack-replacement-osr">On-stack replacement (OSR)</h2>
+<p>Tiering replaces the entry of a function, which only helps the *next* call: a function called once that loops a million times would stay in the interpreter. So the interpreter counts, per activation, how often each block is entered by a backward branch (a loop header). At the threshold (<code>Tiering::set_osr_threshold</code>, default <code>OSR_THRESHOLD</code> = 2000) and again every 256 entries while there is nothing yet, it asks the <code>OsrHook</code> (<code>Tiering::osr_hook()</code>, installed with <code>Vm::set_osr_hook</code>) for native code that <strong>continues the function from that header</strong>. <code>vm::osr::plan</code> says what such code needs: the blocks reachable from the header, and as parameters the header's block arguments followed by every value those blocks use and do not define (in the order the function defines them, the same on both sides). <code>build::build_osr</code> makes a function <code>f$osrN</code> with those parameters (an entry block that branches to the header; the loop's blocks as they are; the other functions declared, called through their entry cells) and its boxed entry; the JIT thread compiles it in the background. The loop goes on in the VM meanwhile; at the first header entry after the code is ready the interpreter calls it with the current values (the allocas and the data are where they were: native code uses the same memory) and returns what it returns, an error included. Nested loops work (the inner header gets hot first and the native code goes on through the outer loop too). A function with ops that have regions, or a loop that uses a value nothing defines, is not continued (<code>osr_outcome</code> says why; the loop stays in the VM). Nothing moves to native code while a debugger is attached. <code>dark FILE --run F</code> uses it by default (<code>--no-jit</code> to interpret only): a 3-million-iteration loop called once takes 53 ms instead of 2.8 s (debug build; LLVM turns a sum loop into a formula, so release numbers are even lower).</p>
+<h2 class="book-heading" id="what-the-jit-thread-compiles-first">What the JIT thread compiles first</h2>
+<p>Requests (a function that reached its call threshold, a loop that reached the OSR threshold, a function marked <code>force-jit</code>) go to the JIT thread, which keeps the ones it has not started in a queue and always takes the <strong>hottest</strong> next: the most calls, counted when its turn comes (a function that kept running while it waited has moved up), or the most trips round a loop; the older request among equals. So a program that is hot everywhere gets native code for what pays most first. A function the JIT cannot compile stays in the VM for good; one that is given up (<code>Tiering::deoptimize</code>) is tried again after twice as many calls each time. There is no automatic deoptimization: the JIT makes no speculative assumptions (types are explicit and nothing is inlined on a guess), so native code never has to be thrown away because an assumption failed; the first such trigger will come with the first speculation.</p>
+<h2 class="book-heading" id="the-programs-heap-and-the-report-of-what-is-not-freed">The programs' heap, and the report of what is not freed</h2>
+<p>The VM has a heap of its own that every program (and the JIT) uses: <code>malloc(size)</code>, <code>free(ptr)</code>, <code>realloc(ptr, size)</code>, <code>calloc</code>, <code>aligned_alloc</code> and <code>posix_memalign</code>, C functions backed by mimalloc (<code>vm::heap</code>). They are what <code>memref.alloc</code>/<code>dealloc</code>/<code>realloc</code> lower to in the VM (<code>func.call @malloc</code> / <code>@free</code>), so a program declares <code>func.func private @malloc(index) -&gt; ptr</code> and <code>@free(ptr)</code> (no <code>lib</code> attribute; one that says <code>lib = &quot;c&quot;</code> is bound to the VM's too). For the interpreter they are external functions; for the JIT they are symbols of the runtime (<code>Runtime::export</code>) that ORC resolves ahead of the process's libc, so native code allocates through the same functions, and MLIR's own <code>memref</code> lowering, which calls <code>malloc</code>/<code>free</code>, gets them without anything else.</p>
+<p>Each live block is kept in a map ordered by address (start, size, where it was allocated, thread), which answers &quot;is this pointer inside a block I made?&quot;:</p>
+<ul>
+  <li>a block still live when the last handle of the <code>Vm</code> is dropped is a <strong>leak</strong>; the report (printed to stderr unless <code>Vm::set_leak_report(false)</code>, or read with <code>Vm::leak_report()</code>) groups the blocks allocated at the same place and shows each place with the stack trace renderer: the functions with the source line and the values the op reads (<code>@make</code>, <code>@leaky</code>), or for native code the frames the frame-pointer walk finds, named from the functions the JIT made and the loader's symbols;</li>
+  <li><code>free</code> of an address that is not the start of a live block is <strong>recorded and ignored</strong> (nothing is freed or passed on): already freed (the last 65,536 freed addresses are remembered), inside a block, or not from this heap. A pointer that the system's allocator confirms is one of its own live blocks (on macOS, <code>malloc_size</code>: a C library's <code>strdup</code>, <code>getline</code>..., freed by the program with <code>free</code>) is passed on to libc's <code>free</code> and counted in <code>Stats::foreign_frees</code>: that is not an error (what a C library allocates is not tracked, so it is never reported as a leak either). Where that cannot be asked safely (other platforms) it is recorded as unknown and ignored, and so is a pointer nobody knows. <code>realloc</code> of such an address likewise;</li>
+  <li><code>Vm::stats</code>-like counters are always kept (<code>Heap::stats</code>: allocations, frees, live blocks and bytes, peak); <code>Heap::set_sites(false)</code> stops the recording of where blocks were allocated (the stack capture costs about a microsecond per allocation).</li>
+</ul>
+<p><strong>Giving a block to the host.</strong> A result marked <code>own</code> (<code>attributes {res_attrs = [{own}]}</code>, the ownership dialect's way of saying the caller frees it) is handed over by <code>Vm::call_owned(name, args)</code>, which returns the value and an <code>Owned</code>: for a pointer result an <code>OwnedBlock</code>, which the host reads (<code>as_slice</code>), copies out (<code>into_vec</code>) or keeps; for a memref result an <code>OwnedMemref</code>: the buffer (the descriptor's <code>alloc</code> block) with the descriptor's offset, sizes, strides and the element size, and <code>to_bytes()</code> that copies the elements out in row-major order whatever the strides. The block is taken out of the VM's accounts (not a leak) and frees the memory when dropped. <code>Vm::adopt(address)</code> does the same for any live block by address. A result that is not <code>own</code> stays the VM's: a pointer into memory the VM still owns. Errors have stack traces the same way (<code>Vm::call_traced</code>, <code>VmError::render</code>).</p>
+<p><strong>What the report does not see.</strong> An optimizing LLVM deletes a <code>malloc</code> whose block is only stored to or freed (a dead allocation), as it does in any compiled program: those allocations never happen, so they are neither counted nor leaks (<code>-O0</code>, <code>Policy { level: 0 }</code>, keeps every one, which is what the tests of the tracker use). Blocks the program lets escape (returned, passed to a function, stored in memory that is read) are real and are tracked. A report describes the allocations that happened, in the VM and in native code alike, from any number of threads (the map is behind one lock, a native stack is captured by walking frame pointers inside the thread's own stack: about 100 ns).</p>
+<p><strong>Checking accesses.</strong> <code>Vm::set_check_memory(true)</code> (<code>--check-memory</code> of <code>dark --run</code>) makes every <code>llvm.load</code>/<code>llvm.store</code> (and so <code>memref</code>'s) look at the heap before it touches memory, and the first wrong one stops the run with a backtrace:</p>
+<ul>
+  <li>an access past the end of a block or before its start, when it lands within 16 bytes of a block (&quot;8 bytes after the end of the 16-byte block&quot;), and one inside a block that was freed (with where it was allocated and where freed);</li>
+  <li>a read of bytes nobody wrote: each block keeps a bitmap of written bytes (<code>calloc</code> and <code>memcpy</code>/<code>memmove</code> destinations count as written, <code>realloc</code> keeps what was written and the new tail is not, and a block handed to a C function is taken as written there, since the VM cannot see what C does with it).</li>
+  <li>addresses that are not the heap's (the stack, static data, a C library's blocks) are not judged.</li>
+</ul>
+<p>The checks are only on while the flag is set (the fast load/store paths step aside for the dialect's own, which check), so a run without it costs one relaxed atomic load per access. <strong>Native code</strong> is checked too: with <code>Policy { check: true, .. }</code> (<code>--check-memory</code> of <code>dark --run</code>) the JIT's front end runs the <code>check-accesses</code> pass, which puts a question before the accesses it cannot show are right. <strong>A refused access stops the code, at the access</strong>: the report (the message, and a stack trace that points at the access in the source the program was written in: the front end's file and line when it has one, else the IR text; no machine frames, <code>Vm::call_traced</code>) is the error of the call that started the native code (the JIT installs a <code>NativeGuard</code>, <code>setjmp</code> and <code>longjmp</code> in its C++ shim, and the VM calls native code through it), so a host gets <code>Err(report)</code> and goes on; the block the stopped code could not free stays. Where there is no guard (code on a thread that native code made) the report goes to stderr and the process exits with status 1. <code>cargo run -p dark-lang-mlir --example native_check</code> is a host that does this, and <code>examples/dil/native_check.dil</code> has the programs (<code>dark examples/dil/native_check.dil --run fill --arg 6 --jit-eager --check-memory</code>). A counted loop (one body block, the test at its head the only way out, <code>base[i]</code> for the counter) asks once before the loop about all the bytes of its trips (<code>hoist_loop_check</code>; a hot loop continued natively uses <code>check-accesses-in-place</code>, which does not hoist). A <code>memref.alloc</code> of a shape the function knows, all of whose accesses the shape contains, is not asked about at all. The native check keeps a per-thread cache of the last two blocks it answered for (no lock on a hit). The checks are calls that do not return when they fail, so the code never has to go on after a wrong access, nothing is rewritten to make it harmless, and asking twice is asking once. (The interpreter's checks are errors of the call, as before.)</p>
+<ul>
+  <li>A <code>!llvm.ptr</code> load or store asks <code>__internal_dark_check(address, bytes, write, site)</code> (<code>site</code> is the number the runtime knows the place of the access by): the block must be live and the bytes written (before a call of a C function, or of a function of the program with a block the code owns, <code>__internal_dark_escape</code> says the block may have been written there).</li>
+  <li>A <code>memref</code> access holds each index to its dimension with a <strong>comparison in the code</strong> (<code>index &lt;u size</code>) that branches to a block ending in <code>llvm.unreachable</code>, which calls <code>__internal_dark_index</code> to say which index and ends the program; for a plain layout it also asks <code>__internal_dark_check</code> of the element's address (<code>memref.extract_aligned_pointer_as_index</code> plus the linear index), so a freed buffer is found and the bytes written count.</li>
+  <li>A block of a size the function knows and still has, at an offset not known to be inside, is compared with its size in the same way (the call that says by how much, <code>__internal_dark_bounds</code>, is on the failing path only).</li>
+  <li>A hot loop goes native with its checks: the continuation is made from a copy of the VM's (lowered) module that <code>check-accesses</code> has been run on, and the values it takes are named by the <code>OsrEntry</code>. A <code>memref</code> index is tested against its shape by <code>check-indices</code>, which the VM runs before lowering when memory checking is on (set it before adding the source; <code>add_source</code> declares <code>__internal_dark_index</code> for it, a module from <code>add_module</code> must declare it itself or its indices go untested), so the interpreter and the native loop both refuse an index outside the shape. A refused access in the loop is a trace of the function's frame at the access, with no jump between the interpreter and the loop.</li>
+</ul>
+<p><strong>Questions the code answers itself.</strong> An access that the function shows is right gets no call at all, as with the bounds checks the JVM drops: a constant place, or one a loop counts up to a constant bound, in a block of constant size (<code>malloc</code> or <code>llvm.alloca</code>) that the function made, keeps to itself (it is only offset, loaded and stored, or given to a call, which counts as a place where it may end) and has not freed on any path to the access; and an index a <code>memref</code>'s static shape contains. What is known of an index: constants and sums and products of them, a loop's counter that starts at constants, steps up by constants and is below a constant bound where it is used, the width of the integer it was made from (an <code>i8</code> is below 256), a remainder or a mask by a constant, and <code>{range = [lo, hi]}</code> on the op that made it (the program's word). The comparisons that are left are ordinary integer comparisons followed by a branch to code that cannot be reached when they hold, which LLVM folds when it can show them true (a loop bound, a <code>min</code>, a <code>select</code>, an <code>assume</code>): the checks cost nothing where LLVM proves the access. A question asked twice for the same address with no call between (a call may free the block) is asked once, and a read is covered by an earlier write but not the other way round. These are only in the JIT's code: the VM has its own check. The calls are not marked pure for LLVM: that would let it hoist a check above the branch that guards the access and end the program for an access that never happens. What the code knows is also told to LLVM: <code>{range = [lo, hi]}</code> on an op becomes <code>llvm.intr.assume (lo &lt;= x &lt;= hi)</code> after it (the pass <code>assume-ranges</code>, on in every JIT build: the attribute is a promise, undefined behaviour if it is false).</p>
+<p><strong>Debug and release.</strong> <code>dark --run</code> keeps the account by default (<code>--accounting full</code>: leak report with stacks, bad frees, the hand-over of blocks to the host) and <code>--release</code> does not (<code>--accounting off</code>: the program goes straight to the allocator, and a bug such as a double free is the program's own). <code>--accounting counters</code> only counts, and <code>--check-memory</code> brings <code>full</code> back.</p>
+
+      </article>
+      <nav class="prev-next" aria-label="Chapter pagination">
+  <a class="pager-card" href="irref-generics.html"><span class="pager-dir">← Previous</span><span class="pager-label">Generics (rewrite)</span></a>
+  <a class="pager-card is-next" href="irref-gpu.html"><span class="pager-dir">Next →</span><span class="pager-label">GPU kernels</span></a>
+</nav>
+
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    <aside class="toc" aria-label="On this page">
+  <div class="toc-title">On this page</div>
+  <ul class="toc-list">
+    <li><a class="toc-link" href="#the-block">The block</a></li>
+    <li><a class="toc-link" href="#the-body">The body</a></li>
+    <li><a class="toc-link" href="#architectures">Architectures</a></li>
+    <li><a class="toc-link" href="#verification">Verification</a></li>
+    <li><a class="toc-link" href="#interpreter-vm-jit">Interpreter, VM, JIT</a></li>
+    <li><a class="toc-link" href="#cst-nodes">CST nodes</a></li>
+    <li><a class="toc-link" href="#llvm-inline-assembly-asm-to-llvm">LLVM inline assembly (`asm-to-llvm`)</a></li>
+    <li><a class="toc-link" href="#the-lowering-for-the-jit-lower-to-mlir">The lowering for the JIT (`lower-to-mlir`)</a></li>
+    <li><a class="toc-link" href="#modes-purity-and-attributes-for-mlir">Modes, purity and attributes for MLIR</a></li>
+    <li><a class="toc-link" href="#the-module-is-built-not-printed-dark-lang-mlir-build">The module is built, not printed (`dark-lang-mlir::build`)</a></li>
+    <li><a class="toc-link" href="#one-ir-two-lowerings-no-clone">One IR, two lowerings (no clone)</a></li>
+    <li><a class="toc-link" href="#shared-runtime-context">Shared runtime context</a></li>
+    <li><a class="toc-link" href="#tiering">Tiering</a></li>
+    <li><a class="toc-link" href="#external-functions">External functions</a></li>
+    <li><a class="toc-link" href="#numbers-in-the-vm">Numbers in the VM</a></li>
+    <li><a class="toc-link" href="#the-boxed-entry-and-calling-conventions">The boxed entry and calling conventions</a></li>
+    <li><a class="toc-link" href="#the-dark-convention">The `dark` convention</a></li>
+    <li><a class="toc-link" href="#memory-structs-and-vectors-in-the-vm">Memory, structs and vectors in the VM</a></li>
+    <li><a class="toc-link" href="#tiering">Tiering</a></li>
+    <li><a class="toc-link" href="#the-interpreter-s-stack">The interpreter's stack</a></li>
+    <li><a class="toc-link" href="#on-stack-replacement-osr">On-stack replacement (OSR)</a></li>
+    <li><a class="toc-link" href="#what-the-jit-thread-compiles-first">What the JIT thread compiles first</a></li>
+    <li><a class="toc-link" href="#the-programs-heap-and-the-report-of-what-is-not-freed">The programs' heap, and the report of what is not freed</a></li>
+  </ul>
+</aside>
+
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

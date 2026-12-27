@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.context.Context — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_context.html">context</a><span class="crumb-sep">/</span><span class="crumb-current">Context</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_context.html">← std.context</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>Context</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Fields</span><span class="nav-group-count">5</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#field-allocator"><span class="nav-link-name">allocator</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-temp"><span class="nav-link-name">temp</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-user"><span class="nav-link-name">user</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-logger"><span class="nav-link-name">logger</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-panicHandler"><span class="nav-link-name">panicHandler</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Methods</span><span class="nav-group-count">3</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#fn-asUserData-1910"><span class="nav-link-name">asUserData</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-fromUserData-1911"><span class="nav-link-name">fromUserData</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-default-1912"><span class="nav-link-name">default</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Functions (UCS)</span><span class="nav-group-count">1</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-fork-1916"><span class="nav-link-name">fork</span><span class="nav-link-count">ucs</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.context</span><span class="nav-group-count">7</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_context.struct.UserData.html"><span class="nav-link-name">UserData</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link is-current" href="std_context.struct.Context.html"><span class="nav-link-name">Context</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_context.html#fn-usingTemp-1913"><span class="nav-link-name">usingTemp</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_context.html#fn-tempScope-1914"><span class="nav-link-name">tempScope</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_context.html#var-context-1915"><span class="nav-link-name">context</span><span class="nav-link-count">var</span></a></li>
+    <li><a class="nav-link" href="std_context.html#fn-fork-1916"><span class="nav-link-name">fork</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_context.html#fn-currentContext-1917"><span class="nav-link-name">currentContext</span><span class="nav-link-count">fn</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_context.html">std.context</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>Context</code></h1><a class="src-link" href="src/std_context.html#L205-L222" title="Jump to source (L205)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">Context</span> :: <span class="tok-kw">struct</span> {
+    allocator: <a class="tok-type tok-link" href="std_core_dyn.struct.Dyn.html">Dyn</a>(<a class="tok-type tok-link" href="std_allocator.trait.Allocator.html">Allocator</a>),
+    temp: <a class="tok-type tok-link" href="std_core_dyn.struct.Dyn.html">Dyn</a>(<a class="tok-type tok-link" href="std_allocator.trait.TempAllocator.html">TempAllocator</a>),
+    user: <a class="tok-type tok-link" href="std_context.struct.UserData.html">UserData</a>,
+    logger: <a class="tok-type tok-link" href="std_logger.struct.Logger.html">Logger</a>,
+    panicHandler: <span class="tok-kw">fn</span>.thin(<a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>, <a class="tok-type tok-link" href="std_core_loc.struct.Loc.html">Loc</a>),
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>What a Dark function is given without writing it. A block's own copy of it is shallow: see <a href="std_context.html#fn-fork-1916"><code>fork</code></a>.</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark">context.allocator = arena.asDyn(<a class="tok-type tok-link" href="std_allocator.trait.Allocator.html">Allocator</a>)    <span class="tok-cmt">// for the rest of this block, and what it calls</span>
+names := <a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>).new()                       <span class="tok-cmt">// allocated in the arena</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</div>
+<section id="fields">
+  <h3 class="sub-heading">Fields</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr id="field-allocator"><td class="col-name"><code>allocator</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_dyn.struct.Dyn.html">Dyn</a>(<a class="tok-type tok-link" href="std_allocator.trait.Allocator.html">Allocator</a>)</code></td><td class="col-desc">Active memory allocator borrowed for allocations made under this context.</td></tr>
+    <tr id="field-temp"><td class="col-name"><code>temp</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_dyn.struct.Dyn.html">Dyn</a>(<a class="tok-type tok-link" href="std_allocator.trait.TempAllocator.html">TempAllocator</a>)</code></td><td class="col-desc">Scratch/temporary allocator for short-lived frame or scope allocations.
+
+Defaults to <code>heap</code>; override with <code>std.arena.tempAllocator</code> (per-thread bump arena)
+or a local <code>std.arena.Arena</code> / <code>std.arena.FixedBufferArena</code>. Covariantly upcasts to
+<code>Dyn(Allocator)</code> (e.g. <code>context.allocator = context.temp</code>).</td></tr>
+    <tr id="field-user"><td class="col-name"><code>user</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_context.struct.UserData.html">UserData</a></code></td><td class="col-desc">The program's own values: see <code>UserData</code>.</td></tr>
+    <tr id="field-logger"><td class="col-name"><code>logger</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_logger.struct.Logger.html">Logger</a></code></td><td class="col-desc">Where log messages go: see <code>Logger</code>.</td></tr>
+    <tr id="field-panicHandler"><td class="col-name"><code>panicHandler</code></td><td class="col-type"><code><span class="tok-kw">fn</span>.thin(<a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>, <a class="tok-type tok-link" href="std_core_loc.struct.Loc.html">Loc</a>)</code></td><td class="col-desc">Run when <code>panic</code> is called (<code>unwrap</code> and <code>expect</code> among the callers), before the usual report: it may report the
+failure elsewhere. A check the compiler inserts (a bounds or overflow check, <code>assert</code>) does not run it.</td></tr>
+  </tbody></table></div>
+</section>
+<div class="section-divider" id="methods">Implementations</div>
+<section class="ext-block" id="extend-1909">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Context</span></code><a class="anchor-link" href="#extend-1909" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-asUserData-1910">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>asUserData</code><a class="anchor-link" href="#fn-asUserData-1910" aria-label="Link to asUserData">#</a></h4><a class="src-link" href="src/std_context.html#L233" title="Jump to source (L233)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">asUserData</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<span class="tok-type">u8</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>This context as the <code>void*</code> of a C library that calls back: see <a href="#fn-fromUserData-1911"><code>Context.fromUserData</code></a>. It points at this context, so the context must still be alive when the callback runs.</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark">c_register(onEvent, context.asUserData())</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+<section class="item method-item" id="fn-fromUserData-1911">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>fromUserData</code> <span class="badge" data-badge="unsafe">@unsafe</span><a class="anchor-link" href="#fn-fromUserData-1911" aria-label="Link to fromUserData">#</a></h4><a class="src-link" href="src/std_context.html#L240-L242" title="Jump to source (L240)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@contextless</span>
+<span class="tok-attr">@unsafe</span>
+<span class="tok-fn">fromUserData</span> :: <span class="tok-kw">fn</span>(data: <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<span class="tok-type">u8</span>)) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The context behind a pointer that <a href="#fn-asUserData-1910"><code>Context.asUserData</code></a> made, for a C function to assign: <code>context = Context.fromUserData(data)</code>.</p>
+<div class="callout callout-safety"><svg class="callout-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4M12 16h.01"/></svg><strong>SAFETY</strong><p><code>data</code> must come from <a href="#fn-asUserData-1910"><code>Context.asUserData</code></a> of a context that is still alive.</p></div>
+  </div>
+</section>
+<section class="item method-item" id="fn-default-1912">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>default</code><a class="anchor-link" href="#fn-default-1912" aria-label="Link to default">#</a></h4><a class="src-link" href="src/std_context.html#L248-L258" title="Jump to source (L248)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@contextless</span>
+<span class="tok-fn">default</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the default execution context backed by the system <a href="std_allocator.html#const-heap-520"><code>heap</code></a>.</p>
+<p><code>heap</code> is zero-sized, so <code>heap.asDyn(Allocator)</code> lowers to a constant non-null dangling data pointer + static vtable (no stack reference).</p>
+  </div>
+</section>
+</section>
+<div class="section-divider" id="ucs-functions">Functions (Universal Call &amp; Related)</div>
+<div class="ext-block ucs-block">
+<section class="item method-item ucs-item" id="ucs-fn-fork-1916">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>fork</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_context.html#fn-fork-1916">std.context</a><a class="anchor-link" href="#ucs-fn-fork-1916" aria-label="Link to fork">#</a></h4><a class="src-link" href="src/std_context.html#L300-L301" title="Jump to source (L300)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">fork</span> :: <span class="tok-kw">fn</span>(outer: <span class="tok-kw">in</span> <span class="tok-type">Context</span>) -&gt; <span class="tok-type">Context</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Makes a block's own context from the one it had, at the block's first assignment of <code>context</code>.</p>
+  </div>
+</section>
+</div>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

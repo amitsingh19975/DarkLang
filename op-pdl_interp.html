@@ -1,0 +1,455 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>pdl_interp — IR operations</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-book">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="ops.html">IR operations</a><span class="crumb-sep">/</span><span class="crumb-current">pdl_interp</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="nav-group">
+  <div class="nav-group-title"><a href="ir.html">The IR guide</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="ir-getting-started.html"><span class="nav-link-name">Getting started with DIL</span></a></li>
+    <li><a class="nav-link" href="ir-syntax.html"><span class="nav-link-name">The two syntaxes</span></a></li>
+    <li><a class="nav-link" href="ir-values-and-types.html"><span class="nav-link-name">Values and types</span></a></li>
+    <li><a class="nav-link" href="ir-control-flow.html"><span class="nav-link-name">Control flow</span></a></li>
+    <li><a class="nav-link" href="ir-memory.html"><span class="nav-link-name">Memory</span></a></li>
+    <li><a class="nav-link" href="ir-attributes.html"><span class="nav-link-name">Attributes with a meaning</span></a></li>
+    <li><a class="nav-link" href="ir-passes.html"><span class="nav-link-name">Passes and pipelines</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="irref.html">IR reference</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="irref-overview.html"><span class="nav-link-name">DIL language reference</span></a></li>
+    <li><a class="nav-link" href="irref-lexical.html"><span class="nav-link-name">Lexical structure</span></a></li>
+    <li><a class="nav-link" href="irref-types.html"><span class="nav-link-name">Types</span></a></li>
+    <li><a class="nav-link" href="irref-attributes.html"><span class="nav-link-name">Attributes</span></a></li>
+    <li><a class="nav-link" href="irref-aliases.html"><span class="nav-link-name">Aliases</span></a></li>
+    <li><a class="nav-link" href="irref-operations.html"><span class="nav-link-name">Operations</span></a></li>
+    <li><a class="nav-link" href="irref-grammar.html"><span class="nav-link-name">Grammar</span></a></li>
+    <li><a class="nav-link" href="irref-affine.html"><span class="nav-link-name">Affine maps and sets</span></a></li>
+    <li><a class="nav-link" href="irref-panics.html"><span class="nav-link-name">Panics, format strings and capture tables</span></a></li>
+    <li><a class="nav-link" href="irref-generics.html"><span class="nav-link-name">Generics (rewrite)</span></a></li>
+    <li><a class="nav-link" href="irref-asm.html"><span class="nav-link-name">Inline assembly</span></a></li>
+    <li><a class="nav-link" href="irref-gpu.html"><span class="nav-link-name">GPU kernels</span></a></li>
+    <li><a class="nav-link" href="irref-stdlib.html"><span class="nav-link-name">The first dialects: <code>arith</code> and <code>func</code></span></a></li>
+    <li><a class="nav-link" href="irref-verify.html"><span class="nav-link-name">Checking and the standard pipeline</span></a></li>
+    <li><a class="nav-link" href="irref-verification.html"><span class="nav-link-name">Verification (design; phases 0 to 2 built, phase 3 started)</span></a></li>
+    <li><a class="nav-link" href="irref-declarative.html"><span class="nav-link-name">Declarative op descriptions</span></a></li>
+    <li><a class="nav-link" href="irref-dialects.html"><span class="nav-link-name">Writing a dialect</span></a></li>
+    <li><a class="nav-link" href="irref-builder.html"><span class="nav-link-name">The builder</span></a></li>
+    <li><a class="nav-link" href="irref-converter.html"><span class="nav-link-name">From text to IR: the converter</span></a></li>
+    <li><a class="nav-link" href="irref-recovery.html"><span class="nav-link-name">Error recovery</span></a></li>
+    <li><a class="nav-link" href="irref-testing.html"><span class="nav-link-name">Testing</span></a></li>
+    <li><a class="nav-link" href="irref-vm.html"><span class="nav-link-name">The VM</span></a></li>
+    <li><a class="nav-link" href="irref-jit.html"><span class="nav-link-name">The JIT</span></a></li>
+    <li><a class="nav-link" href="irref-differences.html"><span class="nav-link-name">Differences from MLIR, planned work, limits</span></a></li>
+    <li><a class="nav-link" href="irref-leftovers.html"><span class="nav-link-name">Leftovers: known limitations and caveats</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="ops.html">IR operations</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="op-acc.html"><span class="nav-link-name">acc</span></a></li>
+    <li><a class="nav-link" href="op-affine.html"><span class="nav-link-name">affine</span></a></li>
+    <li><a class="nav-link" href="op-amdgpu.html"><span class="nav-link-name">amdgpu</span></a></li>
+    <li><a class="nav-link" href="op-arith.html"><span class="nav-link-name">arith</span></a></li>
+    <li><a class="nav-link" href="op-arm_neon.html"><span class="nav-link-name">arm_neon</span></a></li>
+    <li><a class="nav-link" href="op-arm_sme.html"><span class="nav-link-name">arm_sme</span></a></li>
+    <li><a class="nav-link" href="op-arm_sve.html"><span class="nav-link-name">arm_sve</span></a></li>
+    <li><a class="nav-link" href="op-array.html"><span class="nav-link-name">array</span></a></li>
+    <li><a class="nav-link" href="op-asm.html"><span class="nav-link-name">asm</span></a></li>
+    <li><a class="nav-link" href="op-async.html"><span class="nav-link-name">async</span></a></li>
+    <li><a class="nav-link" href="op-bufferization.html"><span class="nav-link-name">bufferization</span></a></li>
+    <li><a class="nav-link" href="op-builtin.html"><span class="nav-link-name">builtin</span></a></li>
+    <li><a class="nav-link" href="op-cf.html"><span class="nav-link-name">cf</span></a></li>
+    <li><a class="nav-link" href="op-complex.html"><span class="nav-link-name">complex</span></a></li>
+    <li><a class="nav-link" href="op-contract.html"><span class="nav-link-name">contract</span></a></li>
+    <li><a class="nav-link" href="op-coro.html"><span class="nav-link-name">coro</span></a></li>
+    <li><a class="nav-link" href="op-dyn.html"><span class="nav-link-name">dyn</span></a></li>
+    <li><a class="nav-link" href="op-emitc.html"><span class="nav-link-name">emitc</span></a></li>
+    <li><a class="nav-link" href="op-func.html"><span class="nav-link-name">func</span></a></li>
+    <li><a class="nav-link" href="op-gen.html"><span class="nav-link-name">gen</span></a></li>
+    <li><a class="nav-link" href="op-gpu.html"><span class="nav-link-name">gpu</span></a></li>
+    <li><a class="nav-link" href="op-index.html"><span class="nav-link-name">index</span></a></li>
+    <li><a class="nav-link" href="op-irdl.html"><span class="nav-link-name">irdl</span></a></li>
+    <li><a class="nav-link" href="op-layout.html"><span class="nav-link-name">layout</span></a></li>
+    <li><a class="nav-link" href="op-linalg.html"><span class="nav-link-name">linalg</span></a></li>
+    <li><a class="nav-link" href="op-llvm.html"><span class="nav-link-name">llvm</span></a></li>
+    <li><a class="nav-link" href="op-math.html"><span class="nav-link-name">math</span></a></li>
+    <li><a class="nav-link" href="op-memref.html"><span class="nav-link-name">memref</span></a></li>
+    <li><a class="nav-link" href="op-mpi.html"><span class="nav-link-name">mpi</span></a></li>
+    <li><a class="nav-link" href="op-nvgpu.html"><span class="nav-link-name">nvgpu</span></a></li>
+    <li><a class="nav-link" href="op-nvvm.html"><span class="nav-link-name">nvvm</span></a></li>
+    <li><a class="nav-link" href="op-omp.html"><span class="nav-link-name">omp</span></a></li>
+    <li><a class="nav-link" href="op-pdl.html"><span class="nav-link-name">pdl</span></a></li>
+    <li><a class="nav-link is-active" href="op-pdl_interp.html"><span class="nav-link-name">pdl_interp</span></a></li>
+    <li><a class="nav-link" href="op-quant.html"><span class="nav-link-name">quant</span></a></li>
+    <li><a class="nav-link" href="op-rewrite.html"><span class="nav-link-name">rewrite</span></a></li>
+    <li><a class="nav-link" href="op-rocdl.html"><span class="nav-link-name">rocdl</span></a></li>
+    <li><a class="nav-link" href="op-scf.html"><span class="nav-link-name">scf</span></a></li>
+    <li><a class="nav-link" href="op-shape.html"><span class="nav-link-name">shape</span></a></li>
+    <li><a class="nav-link" href="op-shard.html"><span class="nav-link-name">shard</span></a></li>
+    <li><a class="nav-link" href="op-smt.html"><span class="nav-link-name">smt</span></a></li>
+    <li><a class="nav-link" href="op-sparse_tensor.html"><span class="nav-link-name">sparse_tensor</span></a></li>
+    <li><a class="nav-link" href="op-spirv.html"><span class="nav-link-name">spirv</span></a></li>
+    <li><a class="nav-link" href="op-struct.html"><span class="nav-link-name">struct</span></a></li>
+    <li><a class="nav-link" href="op-target.html"><span class="nav-link-name">target</span></a></li>
+    <li><a class="nav-link" href="op-tensor.html"><span class="nav-link-name">tensor</span></a></li>
+    <li><a class="nav-link" href="op-tosa.html"><span class="nav-link-name">tosa</span></a></li>
+    <li><a class="nav-link" href="op-transform.html"><span class="nav-link-name">transform</span></a></li>
+    <li><a class="nav-link" href="op-type.html"><span class="nav-link-name">type</span></a></li>
+    <li><a class="nav-link" href="op-ub.html"><span class="nav-link-name">ub</span></a></li>
+    <li><a class="nav-link" href="op-vcix.html"><span class="nav-link-name">vcix</span></a></li>
+    <li><a class="nav-link" href="op-vector.html"><span class="nav-link-name">vector</span></a></li>
+    <li><a class="nav-link" href="op-wasmssa.html"><span class="nav-link-name">wasmssa</span></a></li>
+    <li><a class="nav-link" href="op-x86.html"><span class="nav-link-name">x86</span></a></li>
+    <li><a class="nav-link" href="op-xegpu.html"><span class="nav-link-name">xegpu</span></a></li>
+    <li><a class="nav-link" href="op-xevm.html"><span class="nav-link-name">xevm</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="book.html">The language →</a></div>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">IR operations</div>
+<h1>pdl_interp</h1>
+<p>The low-level matcher that <code>pdl</code> patterns are compiled into.</p>
+<p>39 operations.</p>
+<h2 class="book-heading" id="pdl-interp-apply-constraint">pdl_interp.apply_constraint</h2>
+<p>Operands: <code>args*</code></p>
+<p>Results: <code>results*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%results* = <span class="tok-str">&quot;pdl_interp.apply_constraint&quot;</span>(%args*) : (type-of-args*) -&gt; (type-of-results*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: terminator.</p>
+<h2 class="book-heading" id="pdl-interp-apply-rewrite">pdl_interp.apply_rewrite</h2>
+<p>Operands: <code>args*</code></p>
+<p>Results: <code>results*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%results* = <span class="tok-str">&quot;pdl_interp.apply_rewrite&quot;</span>(%args*) : (type-of-args*) -&gt; (type-of-results*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="pdl-interp-are-equal">pdl_interp.are_equal</h2>
+<p>Operands: <code>lhs,rhs</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;pdl_interp.are_equal&quot;</span>(%lhs, %rhs) : (type-of-lhs, type-of-rhs) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: terminator.</p>
+<h2 class="book-heading" id="pdl-interp-branch">pdl_interp.branch</h2>
+<p><code>pdl_interp</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;pdl_interp.branch&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: terminator.</p>
+<h2 class="book-heading" id="pdl-interp-check-attribute">pdl_interp.check_attribute</h2>
+<p>Operands: <code>attribute</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;pdl_interp.check_attribute&quot;</span>(%attribute) : (type-of-attribute) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: terminator.</p>
+<h2 class="book-heading" id="pdl-interp-check-operand-count">pdl_interp.check_operand_count</h2>
+<p>Operands: <code>inputOp</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;pdl_interp.check_operand_count&quot;</span>(%inputOp) : (type-of-inputOp) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: terminator.</p>
+<h2 class="book-heading" id="pdl-interp-check-operation-name">pdl_interp.check_operation_name</h2>
+<p>Operands: <code>inputOp</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;pdl_interp.check_operation_name&quot;</span>(%inputOp) : (type-of-inputOp) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: terminator.</p>
+<h2 class="book-heading" id="pdl-interp-check-result-count">pdl_interp.check_result_count</h2>
+<p>Operands: <code>inputOp</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;pdl_interp.check_result_count&quot;</span>(%inputOp) : (type-of-inputOp) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: terminator.</p>
+<h2 class="book-heading" id="pdl-interp-check-type">pdl_interp.check_type</h2>
+<p>Operands: <code>value</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;pdl_interp.check_type&quot;</span>(%value) : (type-of-value) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: terminator.</p>
+<h2 class="book-heading" id="pdl-interp-check-types">pdl_interp.check_types</h2>
+<p>Operands: <code>value</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;pdl_interp.check_types&quot;</span>(%value) : (type-of-value) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: terminator.</p>
+<h2 class="book-heading" id="pdl-interp-continue">pdl_interp.continue</h2>
+<p><code>pdl_interp</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;pdl_interp.continue&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: terminator.</p>
+<h2 class="book-heading" id="pdl-interp-create-attribute">pdl_interp.create_attribute</h2>
+<p>Results: <code>attribute</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%attribute = <span class="tok-str">&quot;pdl_interp.create_attribute&quot;</span>() : () -&gt; (type-of-attribute)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="pdl-interp-create-operation">pdl_interp.create_operation</h2>
+<p>Operands: <code>inputOperands*,inputAttributes*,inputResultTypes*</code></p>
+<p>Results: <code>resultOp</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%resultOp = <span class="tok-str">&quot;pdl_interp.create_operation&quot;</span>(%inputOperands*, %inputAttributes*, %inputResultTypes*) : (type-of-inputOperands*, type-of-inputAttributes*, type-of-inputResultTypes*) -&gt; (type-of-resultOp)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="pdl-interp-create-range">pdl_interp.create_range</h2>
+<p>Operands: <code>arguments*</code></p>
+<p>Results: <code>result</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result = <span class="tok-str">&quot;pdl_interp.create_range&quot;</span>(%arguments*) : (type-of-arguments*) -&gt; (type-of-result)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="pdl-interp-create-type">pdl_interp.create_type</h2>
+<p>Results: <code>result</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result = <span class="tok-str">&quot;pdl_interp.create_type&quot;</span>() : () -&gt; (type-of-result)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="pdl-interp-create-types">pdl_interp.create_types</h2>
+<p>Results: <code>result</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result = <span class="tok-str">&quot;pdl_interp.create_types&quot;</span>() : () -&gt; (type-of-result)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="pdl-interp-erase">pdl_interp.erase</h2>
+<p>Operands: <code>inputOp</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;pdl_interp.erase&quot;</span>(%inputOp) : (type-of-inputOp) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="pdl-interp-extract">pdl_interp.extract</h2>
+<p>Operands: <code>range</code></p>
+<p>Results: <code>result</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result = <span class="tok-str">&quot;pdl_interp.extract&quot;</span>(%range) : (type-of-range) -&gt; (type-of-result)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="pdl-interp-finalize">pdl_interp.finalize</h2>
+<p><code>pdl_interp</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;pdl_interp.finalize&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: terminator.</p>
+<h2 class="book-heading" id="pdl-interp-foreach">pdl_interp.foreach</h2>
+<p>Operands: <code>values</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;pdl_interp.foreach&quot;</span>(%values) : (type-of-values) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: terminator.</p>
+<h2 class="book-heading" id="pdl-interp-func">pdl_interp.func</h2>
+<p><code>pdl_interp</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;pdl_interp.func&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: isolated from above.</p>
+<h2 class="book-heading" id="pdl-interp-get-attribute">pdl_interp.get_attribute</h2>
+<p>Operands: <code>inputOp</code></p>
+<p>Results: <code>attribute</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%attribute = <span class="tok-str">&quot;pdl_interp.get_attribute&quot;</span>(%inputOp) : (type-of-inputOp) -&gt; (type-of-attribute)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="pdl-interp-get-attribute-type">pdl_interp.get_attribute_type</h2>
+<p>Operands: <code>value</code></p>
+<p>Results: <code>result</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result = <span class="tok-str">&quot;pdl_interp.get_attribute_type&quot;</span>(%value) : (type-of-value) -&gt; (type-of-result)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="pdl-interp-get-defining-op">pdl_interp.get_defining_op</h2>
+<p>Operands: <code>value</code></p>
+<p>Results: <code>inputOp</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%inputOp = <span class="tok-str">&quot;pdl_interp.get_defining_op&quot;</span>(%value) : (type-of-value) -&gt; (type-of-inputOp)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="pdl-interp-get-operand">pdl_interp.get_operand</h2>
+<p>Operands: <code>inputOp</code></p>
+<p>Results: <code>value</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%value = <span class="tok-str">&quot;pdl_interp.get_operand&quot;</span>(%inputOp) : (type-of-inputOp) -&gt; (type-of-value)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="pdl-interp-get-operands">pdl_interp.get_operands</h2>
+<p>Operands: <code>inputOp</code></p>
+<p>Results: <code>value</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%value = <span class="tok-str">&quot;pdl_interp.get_operands&quot;</span>(%inputOp) : (type-of-inputOp) -&gt; (type-of-value)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="pdl-interp-get-result">pdl_interp.get_result</h2>
+<p>Operands: <code>inputOp</code></p>
+<p>Results: <code>value</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%value = <span class="tok-str">&quot;pdl_interp.get_result&quot;</span>(%inputOp) : (type-of-inputOp) -&gt; (type-of-value)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="pdl-interp-get-results">pdl_interp.get_results</h2>
+<p>Operands: <code>inputOp</code></p>
+<p>Results: <code>value</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%value = <span class="tok-str">&quot;pdl_interp.get_results&quot;</span>(%inputOp) : (type-of-inputOp) -&gt; (type-of-value)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="pdl-interp-get-users">pdl_interp.get_users</h2>
+<p>Operands: <code>value</code></p>
+<p>Results: <code>operations</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%operations = <span class="tok-str">&quot;pdl_interp.get_users&quot;</span>(%value) : (type-of-value) -&gt; (type-of-operations)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="pdl-interp-get-value-type">pdl_interp.get_value_type</h2>
+<p>Operands: <code>value</code></p>
+<p>Results: <code>result</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result = <span class="tok-str">&quot;pdl_interp.get_value_type&quot;</span>(%value) : (type-of-value) -&gt; (type-of-result)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="pdl-interp-is-not-null">pdl_interp.is_not_null</h2>
+<p>Operands: <code>value</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;pdl_interp.is_not_null&quot;</span>(%value) : (type-of-value) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: terminator.</p>
+<h2 class="book-heading" id="pdl-interp-record-match">pdl_interp.record_match</h2>
+<p>Operands: <code>inputs*,matchedOps*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;pdl_interp.record_match&quot;</span>(%inputs*, %matchedOps*) : (type-of-inputs*, type-of-matchedOps*) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: terminator.</p>
+<h2 class="book-heading" id="pdl-interp-replace">pdl_interp.replace</h2>
+<p>Operands: <code>inputOp,replValues*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;pdl_interp.replace&quot;</span>(%inputOp, %replValues*) : (type-of-inputOp, type-of-replValues*) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="pdl-interp-switch-attribute">pdl_interp.switch_attribute</h2>
+<p>Operands: <code>attribute</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;pdl_interp.switch_attribute&quot;</span>(%attribute) : (type-of-attribute) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: terminator.</p>
+<h2 class="book-heading" id="pdl-interp-switch-operand-count">pdl_interp.switch_operand_count</h2>
+<p>Operands: <code>inputOp</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;pdl_interp.switch_operand_count&quot;</span>(%inputOp) : (type-of-inputOp) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: terminator.</p>
+<h2 class="book-heading" id="pdl-interp-switch-operation-name">pdl_interp.switch_operation_name</h2>
+<p>Operands: <code>inputOp</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;pdl_interp.switch_operation_name&quot;</span>(%inputOp) : (type-of-inputOp) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: terminator.</p>
+<h2 class="book-heading" id="pdl-interp-switch-result-count">pdl_interp.switch_result_count</h2>
+<p>Operands: <code>inputOp</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;pdl_interp.switch_result_count&quot;</span>(%inputOp) : (type-of-inputOp) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: terminator.</p>
+<h2 class="book-heading" id="pdl-interp-switch-type">pdl_interp.switch_type</h2>
+<p>Operands: <code>value</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;pdl_interp.switch_type&quot;</span>(%value) : (type-of-value) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: terminator.</p>
+<h2 class="book-heading" id="pdl-interp-switch-types">pdl_interp.switch_types</h2>
+<p>Operands: <code>value</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;pdl_interp.switch_types&quot;</span>(%value) : (type-of-value) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: terminator.</p>
+
+      </article>
+      <nav class="prev-next" aria-label="Chapter pagination">
+  <a class="pager-card" href="op-pdl.html"><span class="pager-dir">← Previous</span><span class="pager-label">pdl</span></a>
+  <a class="pager-card is-next" href="op-quant.html"><span class="pager-dir">Next →</span><span class="pager-label">quant</span></a>
+</nav>
+
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    <aside class="toc" aria-label="On this page">
+  <div class="toc-title">On this page</div>
+  <ul class="toc-list">
+    <li><a class="toc-link" href="#pdl-interp-apply-constraint">pdl_interp.apply_constraint</a></li>
+    <li><a class="toc-link" href="#pdl-interp-apply-rewrite">pdl_interp.apply_rewrite</a></li>
+    <li><a class="toc-link" href="#pdl-interp-are-equal">pdl_interp.are_equal</a></li>
+    <li><a class="toc-link" href="#pdl-interp-branch">pdl_interp.branch</a></li>
+    <li><a class="toc-link" href="#pdl-interp-check-attribute">pdl_interp.check_attribute</a></li>
+    <li><a class="toc-link" href="#pdl-interp-check-operand-count">pdl_interp.check_operand_count</a></li>
+    <li><a class="toc-link" href="#pdl-interp-check-operation-name">pdl_interp.check_operation_name</a></li>
+    <li><a class="toc-link" href="#pdl-interp-check-result-count">pdl_interp.check_result_count</a></li>
+    <li><a class="toc-link" href="#pdl-interp-check-type">pdl_interp.check_type</a></li>
+    <li><a class="toc-link" href="#pdl-interp-check-types">pdl_interp.check_types</a></li>
+    <li><a class="toc-link" href="#pdl-interp-continue">pdl_interp.continue</a></li>
+    <li><a class="toc-link" href="#pdl-interp-create-attribute">pdl_interp.create_attribute</a></li>
+    <li><a class="toc-link" href="#pdl-interp-create-operation">pdl_interp.create_operation</a></li>
+    <li><a class="toc-link" href="#pdl-interp-create-range">pdl_interp.create_range</a></li>
+    <li><a class="toc-link" href="#pdl-interp-create-type">pdl_interp.create_type</a></li>
+    <li><a class="toc-link" href="#pdl-interp-create-types">pdl_interp.create_types</a></li>
+    <li><a class="toc-link" href="#pdl-interp-erase">pdl_interp.erase</a></li>
+    <li><a class="toc-link" href="#pdl-interp-extract">pdl_interp.extract</a></li>
+    <li><a class="toc-link" href="#pdl-interp-finalize">pdl_interp.finalize</a></li>
+    <li><a class="toc-link" href="#pdl-interp-foreach">pdl_interp.foreach</a></li>
+    <li><a class="toc-link" href="#pdl-interp-func">pdl_interp.func</a></li>
+    <li><a class="toc-link" href="#pdl-interp-get-attribute">pdl_interp.get_attribute</a></li>
+    <li><a class="toc-link" href="#pdl-interp-get-attribute-type">pdl_interp.get_attribute_type</a></li>
+    <li><a class="toc-link" href="#pdl-interp-get-defining-op">pdl_interp.get_defining_op</a></li>
+    <li><a class="toc-link" href="#pdl-interp-get-operand">pdl_interp.get_operand</a></li>
+    <li><a class="toc-link" href="#pdl-interp-get-operands">pdl_interp.get_operands</a></li>
+    <li><a class="toc-link" href="#pdl-interp-get-result">pdl_interp.get_result</a></li>
+    <li><a class="toc-link" href="#pdl-interp-get-results">pdl_interp.get_results</a></li>
+    <li><a class="toc-link" href="#pdl-interp-get-users">pdl_interp.get_users</a></li>
+    <li><a class="toc-link" href="#pdl-interp-get-value-type">pdl_interp.get_value_type</a></li>
+    <li><a class="toc-link" href="#pdl-interp-is-not-null">pdl_interp.is_not_null</a></li>
+    <li><a class="toc-link" href="#pdl-interp-record-match">pdl_interp.record_match</a></li>
+    <li><a class="toc-link" href="#pdl-interp-replace">pdl_interp.replace</a></li>
+    <li><a class="toc-link" href="#pdl-interp-switch-attribute">pdl_interp.switch_attribute</a></li>
+    <li><a class="toc-link" href="#pdl-interp-switch-operand-count">pdl_interp.switch_operand_count</a></li>
+    <li><a class="toc-link" href="#pdl-interp-switch-operation-name">pdl_interp.switch_operation_name</a></li>
+    <li><a class="toc-link" href="#pdl-interp-switch-result-count">pdl_interp.switch_result_count</a></li>
+    <li><a class="toc-link" href="#pdl-interp-switch-type">pdl_interp.switch_type</a></li>
+    <li><a class="toc-link" href="#pdl-interp-switch-types">pdl_interp.switch_types</a></li>
+  </ul>
+</aside>
+
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.build.workspace.TargetQuery — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_build_workspace.html">build.workspace</a><span class="crumb-sep">/</span><span class="crumb-current">TargetQuery</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_build_workspace.html">← std.build.workspace</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>TargetQuery</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Fields</span><span class="nav-group-count">3</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#field-arch"><span class="nav-link-name">arch</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-os"><span class="nav-link-name">os</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-env"><span class="nav-link-name">env</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Methods</span><span class="nav-group-count">4</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#fn-hostTarget-1055"><span class="nav-link-name">hostTarget</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-isHost-1056"><span class="nav-link-name">isHost</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-parse-1057"><span class="nav-link-name">parse</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-triple-1058"><span class="nav-link-name">triple</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Trait Impls</span><span class="nav-group-count">1</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#extend-1059"><span class="nav-link-name">Field</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.build.workspace</span><span class="nav-group-count">29</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_build_workspace.enum.DefineValue.html"><span class="nav-link-name">DefineValue</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.struct.Constant.html"><span class="nav-link-name">Constant</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link is-current" href="std_build_workspace.struct.TargetQuery.html"><span class="nav-link-name">TargetQuery</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.struct.CompileOptions.html"><span class="nav-link-name">CompileOptions</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.struct.ArtifactSpec.html"><span class="nav-link-name">ArtifactSpec</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.struct.Artifact.html"><span class="nav-link-name">Artifact</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.struct.ArtifactId.html"><span class="nav-link-name">ArtifactId</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.struct.RawFlag.html"><span class="nav-link-name">RawFlag</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.trait.Plugin.html"><span class="nav-link-name">Plugin</span><span class="nav-link-count">trait</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.struct.CommandContext.html"><span class="nav-link-name">CommandContext</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.struct.CommandEntry.html"><span class="nav-link-name">CommandEntry</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.struct.EventHook.html"><span class="nav-link-name">EventHook</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.struct.BuildFlags.html"><span class="nav-link-name">BuildFlags</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.struct.SourceMount.html"><span class="nav-link-name">SourceMount</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.html#fn-opt-1100"><span class="nav-link-name">opt</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.html#fn-opt-1101"><span class="nav-link-name">opt</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.html#fn-opt-1102"><span class="nav-link-name">opt</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.struct.PackageSpec.html"><span class="nav-link-name">PackageSpec</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.struct.Workspace.html"><span class="nav-link-name">Workspace</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.html#fn-compileArtifact-1199"><span class="nav-link-name">compileArtifact</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.html#fn-compileArtifactWithPkg-1208"><span class="nav-link-name">compileArtifactWithPkg</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.html#fn-runTestSuite-1209"><span class="nav-link-name">runTestSuite</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.html#fn-startCompile-1210"><span class="nav-link-name">startCompile</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.html#fn-runBinary-1211"><span class="nav-link-name">runBinary</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.html#fn-defaultPackages-1212"><span class="nav-link-name">defaultPackages</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.html#fn-findArtifact-1213"><span class="nav-link-name">findArtifact</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.html#fn-resolveOutPath-1214"><span class="nav-link-name">resolveOutPath</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.html#fn-unknownArtifactMessage-1215"><span class="nav-link-name">unknownArtifactMessage</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.html#fn-fileStem-1216"><span class="nav-link-name">fileStem</span><span class="nav-link-count">fn</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_build_workspace.html">std.build.workspace</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>TargetQuery</code></h1><a class="src-link" href="src/std_build_workspace.html#L64-L68" title="Jump to source (L64)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">TargetQuery</span> :: <span class="tok-kw">struct</span> {
+    arch: <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_compiler.enum.Arch.html">Arch</a>) = .none,
+    os: <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_compiler.enum.Os.html">Os</a>) = .none,
+    env: <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-type">Env</span>) = .none,
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>Typed cross-compilation target query (fields left <code>.none</code> default to the host).</p>
+</div>
+<section id="fields">
+  <h3 class="sub-heading">Fields</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th></tr></thead><tbody>
+    <tr id="field-arch"><td class="col-name"><code>arch</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_compiler.enum.Arch.html">Arch</a>)</code></td></tr>
+    <tr id="field-os"><td class="col-name"><code>os</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_compiler.enum.Os.html">Os</a>)</code></td></tr>
+    <tr id="field-env"><td class="col-name"><code>env</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-type">Env</span>)</code></td></tr>
+  </tbody></table></div>
+</section>
+<div class="section-divider" id="methods">Implementations</div>
+<section class="ext-block" id="extend-1054">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">TargetQuery</span></code><a class="anchor-link" href="#extend-1054" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-hostTarget-1055">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>hostTarget</code><a class="anchor-link" href="#fn-hostTarget-1055" aria-label="Link to hostTarget">#</a></h4><a class="src-link" href="src/std_build_workspace.html#L72" title="Jump to source (L72)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">hostTarget</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Targets the host machine running the build script.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-isHost-1056">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isHost</code><a class="anchor-link" href="#fn-isHost-1056" aria-label="Link to isHost">#</a></h4><a class="src-link" href="src/std_build_workspace.html#L75" title="Jump to source (L75)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isHost</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> when no target component overrides the host.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-parse-1057">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>parse</code><a class="anchor-link" href="#fn-parse-1057" aria-label="Link to parse">#</a></h4><a class="src-link" href="src/std_build_workspace.html#L79-L112" title="Jump to source (L79)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">parse</span> :: <span class="tok-kw">fn</span>(text: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>(<span class="tok-kw">Self</span>, <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Parses a target triple or shorthand such as <code>&quot;aarch64-macos&quot;</code>, <code>&quot;x86_64-linux-musl&quot;</code>, or <code>&quot;x86_64-unknown-linux-gnu&quot;</code> into a typed <a href="#main-content"><code>TargetQuery</code></a>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-triple-1058">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>triple</code><a class="anchor-link" href="#fn-triple-1058" aria-label="Link to triple">#</a></h4><a class="src-link" href="src/std_build_workspace.html#L115-L138" title="Jump to source (L115)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@borrows</span>(<span class="tok-kw">self</span>, hostTriple)
+<span class="tok-fn">triple</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, hostTriple: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>) -&gt; <a class="tok-type tok-link" href="std_string.struct.String.html">String</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Formats this query as a canonical LLVM target triple (falling back to <code>hostTriple</code> when <code>.isHost()</code>).</p>
+  </div>
+</section>
+</section>
+<div class="section-divider" id="trait-impls">Trait Implementations</div>
+<section class="ext-block" id="extend-1059">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">TargetQuery</span>: <a class="tok-type tok-link" href="std_cli.trait.Field.html">Field</a></code> <a class="origin-pill is-trait" href="std_cli.trait.Field.html">trait Field</a><a class="anchor-link" href="#extend-1059" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="fn-empty-1060">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>empty</code><a class="anchor-link" href="#fn-empty-1060" aria-label="Link to empty">#</a></h4><a class="src-link" href="src/std_build_workspace.html#L142" title="Jump to source (L142)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">empty</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-accept-1061">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>accept</code><a class="anchor-link" href="#fn-accept-1061" aria-label="Link to accept">#</a></h4><a class="src-link" href="src/std_build_workspace.html#L143-L148" title="Jump to source (L143)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@borrows</span>(text)
+<span class="tok-fn">accept</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, text: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>) -&gt; () ! <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-flag-1062">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>flag</code><a class="anchor-link" href="#fn-flag-1062" aria-label="Link to flag">#</a></h4><a class="src-link" href="src/std_build_workspace.html#L149" title="Jump to source (L149)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">flag</span> :: <span class="tok-kw">fn</span>() -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-required-1063">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>required</code><a class="anchor-link" href="#fn-required-1063" aria-label="Link to required">#</a></h4><a class="src-link" href="src/std_build_workspace.html#L150" title="Jump to source (L150)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">required</span> :: <span class="tok-kw">fn</span>() -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

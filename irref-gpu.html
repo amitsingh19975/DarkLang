@@ -1,0 +1,345 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GPU kernels — IR reference</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-book">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="irref.html">IR reference</a><span class="crumb-sep">/</span><span class="crumb-current">GPU kernels</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="nav-group">
+  <div class="nav-group-title"><a href="ir.html">The IR guide</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="ir-getting-started.html"><span class="nav-link-name">Getting started with DIL</span></a></li>
+    <li><a class="nav-link" href="ir-syntax.html"><span class="nav-link-name">The two syntaxes</span></a></li>
+    <li><a class="nav-link" href="ir-values-and-types.html"><span class="nav-link-name">Values and types</span></a></li>
+    <li><a class="nav-link" href="ir-control-flow.html"><span class="nav-link-name">Control flow</span></a></li>
+    <li><a class="nav-link" href="ir-memory.html"><span class="nav-link-name">Memory</span></a></li>
+    <li><a class="nav-link" href="ir-attributes.html"><span class="nav-link-name">Attributes with a meaning</span></a></li>
+    <li><a class="nav-link" href="ir-passes.html"><span class="nav-link-name">Passes and pipelines</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="irref.html">IR reference</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="irref-overview.html"><span class="nav-link-name">DIL language reference</span></a></li>
+    <li><a class="nav-link" href="irref-lexical.html"><span class="nav-link-name">Lexical structure</span></a></li>
+    <li><a class="nav-link" href="irref-types.html"><span class="nav-link-name">Types</span></a></li>
+    <li><a class="nav-link" href="irref-attributes.html"><span class="nav-link-name">Attributes</span></a></li>
+    <li><a class="nav-link" href="irref-aliases.html"><span class="nav-link-name">Aliases</span></a></li>
+    <li><a class="nav-link" href="irref-operations.html"><span class="nav-link-name">Operations</span></a></li>
+    <li><a class="nav-link" href="irref-grammar.html"><span class="nav-link-name">Grammar</span></a></li>
+    <li><a class="nav-link" href="irref-affine.html"><span class="nav-link-name">Affine maps and sets</span></a></li>
+    <li><a class="nav-link" href="irref-panics.html"><span class="nav-link-name">Panics, format strings and capture tables</span></a></li>
+    <li><a class="nav-link" href="irref-generics.html"><span class="nav-link-name">Generics (rewrite)</span></a></li>
+    <li><a class="nav-link" href="irref-asm.html"><span class="nav-link-name">Inline assembly</span></a></li>
+    <li><a class="nav-link is-active" href="irref-gpu.html"><span class="nav-link-name">GPU kernels</span></a></li>
+    <li><a class="nav-link" href="irref-stdlib.html"><span class="nav-link-name">The first dialects: <code>arith</code> and <code>func</code></span></a></li>
+    <li><a class="nav-link" href="irref-verify.html"><span class="nav-link-name">Checking and the standard pipeline</span></a></li>
+    <li><a class="nav-link" href="irref-verification.html"><span class="nav-link-name">Verification (design; phases 0 to 2 built, phase 3 started)</span></a></li>
+    <li><a class="nav-link" href="irref-declarative.html"><span class="nav-link-name">Declarative op descriptions</span></a></li>
+    <li><a class="nav-link" href="irref-dialects.html"><span class="nav-link-name">Writing a dialect</span></a></li>
+    <li><a class="nav-link" href="irref-builder.html"><span class="nav-link-name">The builder</span></a></li>
+    <li><a class="nav-link" href="irref-converter.html"><span class="nav-link-name">From text to IR: the converter</span></a></li>
+    <li><a class="nav-link" href="irref-recovery.html"><span class="nav-link-name">Error recovery</span></a></li>
+    <li><a class="nav-link" href="irref-testing.html"><span class="nav-link-name">Testing</span></a></li>
+    <li><a class="nav-link" href="irref-vm.html"><span class="nav-link-name">The VM</span></a></li>
+    <li><a class="nav-link" href="irref-jit.html"><span class="nav-link-name">The JIT</span></a></li>
+    <li><a class="nav-link" href="irref-differences.html"><span class="nav-link-name">Differences from MLIR, planned work, limits</span></a></li>
+    <li><a class="nav-link" href="irref-leftovers.html"><span class="nav-link-name">Leftovers: known limitations and caveats</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="ops.html">IR operations</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="op-acc.html"><span class="nav-link-name">acc</span></a></li>
+    <li><a class="nav-link" href="op-affine.html"><span class="nav-link-name">affine</span></a></li>
+    <li><a class="nav-link" href="op-amdgpu.html"><span class="nav-link-name">amdgpu</span></a></li>
+    <li><a class="nav-link" href="op-arith.html"><span class="nav-link-name">arith</span></a></li>
+    <li><a class="nav-link" href="op-arm_neon.html"><span class="nav-link-name">arm_neon</span></a></li>
+    <li><a class="nav-link" href="op-arm_sme.html"><span class="nav-link-name">arm_sme</span></a></li>
+    <li><a class="nav-link" href="op-arm_sve.html"><span class="nav-link-name">arm_sve</span></a></li>
+    <li><a class="nav-link" href="op-array.html"><span class="nav-link-name">array</span></a></li>
+    <li><a class="nav-link" href="op-asm.html"><span class="nav-link-name">asm</span></a></li>
+    <li><a class="nav-link" href="op-async.html"><span class="nav-link-name">async</span></a></li>
+    <li><a class="nav-link" href="op-bufferization.html"><span class="nav-link-name">bufferization</span></a></li>
+    <li><a class="nav-link" href="op-builtin.html"><span class="nav-link-name">builtin</span></a></li>
+    <li><a class="nav-link" href="op-cf.html"><span class="nav-link-name">cf</span></a></li>
+    <li><a class="nav-link" href="op-complex.html"><span class="nav-link-name">complex</span></a></li>
+    <li><a class="nav-link" href="op-contract.html"><span class="nav-link-name">contract</span></a></li>
+    <li><a class="nav-link" href="op-coro.html"><span class="nav-link-name">coro</span></a></li>
+    <li><a class="nav-link" href="op-dyn.html"><span class="nav-link-name">dyn</span></a></li>
+    <li><a class="nav-link" href="op-emitc.html"><span class="nav-link-name">emitc</span></a></li>
+    <li><a class="nav-link" href="op-func.html"><span class="nav-link-name">func</span></a></li>
+    <li><a class="nav-link" href="op-gen.html"><span class="nav-link-name">gen</span></a></li>
+    <li><a class="nav-link" href="op-gpu.html"><span class="nav-link-name">gpu</span></a></li>
+    <li><a class="nav-link" href="op-index.html"><span class="nav-link-name">index</span></a></li>
+    <li><a class="nav-link" href="op-irdl.html"><span class="nav-link-name">irdl</span></a></li>
+    <li><a class="nav-link" href="op-layout.html"><span class="nav-link-name">layout</span></a></li>
+    <li><a class="nav-link" href="op-linalg.html"><span class="nav-link-name">linalg</span></a></li>
+    <li><a class="nav-link" href="op-llvm.html"><span class="nav-link-name">llvm</span></a></li>
+    <li><a class="nav-link" href="op-math.html"><span class="nav-link-name">math</span></a></li>
+    <li><a class="nav-link" href="op-memref.html"><span class="nav-link-name">memref</span></a></li>
+    <li><a class="nav-link" href="op-mpi.html"><span class="nav-link-name">mpi</span></a></li>
+    <li><a class="nav-link" href="op-nvgpu.html"><span class="nav-link-name">nvgpu</span></a></li>
+    <li><a class="nav-link" href="op-nvvm.html"><span class="nav-link-name">nvvm</span></a></li>
+    <li><a class="nav-link" href="op-omp.html"><span class="nav-link-name">omp</span></a></li>
+    <li><a class="nav-link" href="op-pdl.html"><span class="nav-link-name">pdl</span></a></li>
+    <li><a class="nav-link" href="op-pdl_interp.html"><span class="nav-link-name">pdl_interp</span></a></li>
+    <li><a class="nav-link" href="op-quant.html"><span class="nav-link-name">quant</span></a></li>
+    <li><a class="nav-link" href="op-rewrite.html"><span class="nav-link-name">rewrite</span></a></li>
+    <li><a class="nav-link" href="op-rocdl.html"><span class="nav-link-name">rocdl</span></a></li>
+    <li><a class="nav-link" href="op-scf.html"><span class="nav-link-name">scf</span></a></li>
+    <li><a class="nav-link" href="op-shape.html"><span class="nav-link-name">shape</span></a></li>
+    <li><a class="nav-link" href="op-shard.html"><span class="nav-link-name">shard</span></a></li>
+    <li><a class="nav-link" href="op-smt.html"><span class="nav-link-name">smt</span></a></li>
+    <li><a class="nav-link" href="op-sparse_tensor.html"><span class="nav-link-name">sparse_tensor</span></a></li>
+    <li><a class="nav-link" href="op-spirv.html"><span class="nav-link-name">spirv</span></a></li>
+    <li><a class="nav-link" href="op-struct.html"><span class="nav-link-name">struct</span></a></li>
+    <li><a class="nav-link" href="op-target.html"><span class="nav-link-name">target</span></a></li>
+    <li><a class="nav-link" href="op-tensor.html"><span class="nav-link-name">tensor</span></a></li>
+    <li><a class="nav-link" href="op-tosa.html"><span class="nav-link-name">tosa</span></a></li>
+    <li><a class="nav-link" href="op-transform.html"><span class="nav-link-name">transform</span></a></li>
+    <li><a class="nav-link" href="op-type.html"><span class="nav-link-name">type</span></a></li>
+    <li><a class="nav-link" href="op-ub.html"><span class="nav-link-name">ub</span></a></li>
+    <li><a class="nav-link" href="op-vcix.html"><span class="nav-link-name">vcix</span></a></li>
+    <li><a class="nav-link" href="op-vector.html"><span class="nav-link-name">vector</span></a></li>
+    <li><a class="nav-link" href="op-wasmssa.html"><span class="nav-link-name">wasmssa</span></a></li>
+    <li><a class="nav-link" href="op-x86.html"><span class="nav-link-name">x86</span></a></li>
+    <li><a class="nav-link" href="op-xegpu.html"><span class="nav-link-name">xegpu</span></a></li>
+    <li><a class="nav-link" href="op-xevm.html"><span class="nav-link-name">xevm</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="book.html">The language →</a></div>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">IR reference</div>
+<h1>GPU kernels</h1>
+<p><code>gpu.launch</code> runs its body once for each thread of a grid of blocks. Which device runs it is decided when the kernel is launched, not when the module is compiled. This document is the design; the first part is built.</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-kw">gpu.launch</span> blocks(%gx, %gy, %gz) threads(%bx, %by, %bz) {
+  %i = <span class="tok-kw">gpu.global_id</span> {dim = <span class="tok-str">&quot;x&quot;</span>}
+  <span class="tok-kw">target.if</span> {gpu = <span class="tok-str">&quot;nvidia&quot;</span>} {
+    <span class="tok-kw">asm.block</span> ptx ins(<span class="tok-type">f32</span> $a = %x) outs(<span class="tok-type">f32</span> $r) { … }
+  } else {
+    …                                                   the portable body
+  }
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="built-the-dialect-and-the-cpu">Built: the dialect and the CPU</h2>
+<div class="table-wrap"><table><thead><tr><th>op</th><th>meaning</th></tr></thead><tbody>
+<tr><td><code>gpu.launch [device(&quot;nvidia&quot;)] blocks(x,y,z) threads(x,y,z) [buffers(%a[%bytes_a], …)] { … }</code></td><td>the body runs for every thread of every block; sizes are <code>index</code>; <code>buffers</code> lists the <code>!llvm.ptr</code>s the kernel uses with their sizes in bytes, for a device with memory of its own</td></tr>
+<tr><td><code>gpu.thread_id</code>, <code>gpu.block_id</code>, <code>gpu.block_dim</code>, <code>gpu.grid_dim</code>, <code>gpu.global_id</code> <code>{dim = &quot;x&quot;|&quot;y&quot;|&quot;z&quot;}</code></td><td>where the thread is; <code>index</code>, pure</td></tr>
+<tr><td><code>%p = gpu.shared %bytes</code></td><td>room the threads of a block share: a <code>!llvm.ptr</code>, zeroed, the same address for each thread of the block, a different piece for each block and each <code>gpu.shared</code> op; gone when the block ends</td></tr>
+<tr><td><code>%r = gpu.all_reduce %v {op = &quot;add&quot;} : T</code></td><td>every thread of the block gets the combination of the <code>%v</code> of all (<code>add</code>, <code>mul</code>, <code>min</code>, <code>max</code>, <code>and</code>, <code>or</code>, <code>xor</code>), combined in thread order; a barrier (every thread must reach it)</td></tr>
+<tr><td><code>%r = gpu.shuffle %v, %offset, %width {mode = &quot;xor&quot;} : T</code></td><td>the <code>%v</code> of another thread, threads taken in groups of <code>%width</code> (<code>idx</code>, <code>up</code>, <code>down</code>, <code>xor</code>); a thread whose source is outside its group keeps its own; a barrier. On a GPU the width is a constant power of two (up to 32 on NVIDIA/AMD, and no wider than the device's subgroups on WebGPU), the value 32 bits, and <code>idx</code> offsets below the width</td></tr>
+<tr><td><code>%p = gpu.alloc %bytes</code>, <code>gpu.dealloc %p</code>, <code>gpu.memcpy %dst, %src, %bytes</code>, <code>gpu.wait</code></td><td>outside a launch: zeroed memory for <code>buffers</code> (the host's heap, so the leak report and <code>--check-memory</code> see it), its free, a copy, and the end of the launches (each launch is synchronous: <code>gpu.wait</code> has nothing to wait for)</td></tr>
+<tr><td><code>%r = gpu.subgroup_reduce %v, %width {op = &quot;add&quot;} : T</code></td><td><code>all_reduce</code> over groups of <code>%width</code> threads (a constant power of two): each thread gets the combination of its group's values, combined as a tree of pairs (<code>i</code> with <code>i xor 1</code>, then <code>xor 2</code>, …; the lower thread's value first) so a float sum is the same on every thread and device; a barrier</td></tr>
+<tr><td><code>gpu.mma %a, %b, %c {m, n, k}</code></td><td>the threads of the block do <code>C += A·B</code> on row-major <code>f32</code> tiles in memory (<code>%a</code> <code>m×k</code>, <code>%b</code> <code>k×n</code>, <code>%c</code> <code>m×n</code>; global or shared), each term fused in order of <code>k</code>; a barrier before and after. The threads' own loops by default. <code>{units = &quot;tensor&quot;}</code> asks for a chip's matrix units: NVIDIA's (<code>sm_80</code>+, a 16×8×8 tile, a block of one warp: <code>mma.sync.m16n8k8</code> with tf32 inputs, so a *reduced-precision* product, not the fused-<code>f32</code> one), AMD's (CDNA chips: gfx908, gfx90a, gfx94x; <code>v_mfma_f32_16x16x4f32</code> on tiles of multiples of 16×16×4, at most 64 steps, a block of one 64-lane wave; full <code>f32</code>), and Metal's (<code>simdgroup_float8x8</code>, any tile of multiples of 8 by a block of one simdgroup); the CPU ignores it; WebGPU uses cooperative matrices (<code>wgpu_cooperative_matrix</code>, an experimental wgpu feature: Metal's simdgroup matrices, Vulkan's cooperative matrices) for an 8×8×8 tile by a block of one 32-thread subgroup: the tiles are copied through workgroup memory, so global and shared memory both work. (It assumes subgroups of 32 lanes, as Apple's and NVIDIA's are; wgpu does not report the real size.) Verified on Metal; where it cannot be had (other vendor, older chip, other shape) the native compile is an error, and the launch goes on to the next device</td></tr>
+<tr><td><code>%t = gpu.launch … -&gt; i64 { … }</code>, <code>gpu.wait_on %t, …</code>, <code>%r = gpu.is_ready %t : i1</code></td><td>an asynchronous launch gives a token; <code>gpu.is_ready</code> polls whether <code>%t</code> has completed without blocking (used by <code>std.gpu.waitOn</code> to cooperatively yield inside <code>std.async</code>), and <code>gpu.wait_on</code> waits for completion</td></tr>
+<tr><td><code>%n = gpu.device_count : index</code>, <code>%v = gpu.device_prop %idx, %prop : i64</code>, <code>%len = gpu.device_name %idx, %buf, %cap : index</code></td><td>runtime device discovery and capability queries (backend, kind, memory, compute units, max threads/block, subgroup size, shared memory, f16/f64/tensor-core/unified-memory flags, and UTF-8 device name) across installed <code>vm::gpu::Device</code> backends</td></tr>
+<tr><td><code>%s = gpu.create_stream : i64</code>, <code>gpu.destroy_stream %s : i64</code>, <code>gpu.launch … stream(%s)</code></td><td>a stream to put launches on; launches are in order whatever it is (see Status)</td></tr>
+<tr><td><code>gpu.barrier</code></td><td>every thread of the block reaches it before any goes on</td></tr>
+<tr><td><code>gpu.terminator</code></td><td>ends the body (conversion adds it)</td></tr>
+</tbody></table></div>
+<p>Blocks share nothing but memory and run in no order. The threads of a block run together, so a barrier can wait for all of them. On the CPU (<code>vm/gpu.rs</code>) blocks run on rayon's threads; threads of a block run one after the other unless the body has a <code>gpu.barrier</code>, and then they are OS threads and the blocks run one at a time. A thread that fails wakes the others waiting at the barrier; a thread that returns leaves the group.</p>
+<h5 class="sub-heading">Built: choosing the device</h5>
+<p><code>target-eval</code> leaves <code>target.if</code> inside a launch body (<code>passes::target_eval::inside_launch</code>). The VM meets it while the kernel runs and answers it against the device the launch chose (<code>vm::gpu::choose</code>): the first arm that holds is run as a region of its own (what it defines is not visible outside it; it works through memory). The device is the launch's <code>target</code> attribute (a triple, or <code>native</code>) or the <code>DIL_GPU</code> variable, else the first present device; an explicit target no device is gives an error that lists the ones there are. The only device today is the CPU (the host's target), so a <code>gpu = &quot;nvidia&quot;</code> arm never holds yet. <code>--gpu &lt;triple&gt;</code> on the tool sets it (<code>DIL_GPU</code>). Not built: a chip-aware probe of real devices. The verifier (<code>E199</code>, <code>E200</code>) checks the <code>dim</code>, <code>op</code> and <code>mode</code> attributes.</p>
+<h5 class="sub-heading">Built: WebGPU (<code>crates/webgpu</code>)</h5>
+<p><code>dark_lang_webgpu::install(&amp;vm)</code> adds a device (<code>vm::gpu::Device</code>) that asks <code>wgpu</code> for an adapter the first time a kernel is launched (software adapters are not taken: the CPU path beats them). Its target is <code>air64-apple-macosx</code> on Metal and <code>spirv64-unknown-vulkan1.3</code> otherwise (DX12 shares the second for now); a launch can name either, and the tool installs the device for every run. The body becomes WGSL (<code>webgpu::wgsl</code>): <code>i32</code>, <code>index</code> (as <code>u32</code>), <code>f32</code>, <code>i1</code>; <code>arith</code>, float <code>math</code>, <code>gpu.*</code> (<code>gpu.shared</code> is <code>var&lt;workgroup&gt;</code>, its size a constant, <code>gpu.barrier</code> is <code>workgroupBarrier()</code>), <code>llvm.getelementptr</code>/<code>llvm.load</code>/<code>llvm.store</code> of 4-byte values, and <code>target.if</code> (answered against the device); <code>cf.br</code> / <code>cf.cond_br</code> too, so loops and branches (<code>scf</code> lowers to them): more than one block becomes a <code>loop</code> over a <code>switch</code> on the block to run, every value a <code>var</code>, block arguments assigned before each jump. A <code>gpu.barrier</code> in such a body fails WGSL's uniformity check, so that kernel is not taken (it runs on the CPU). Each <code>buffers</code> entry the body uses is a storage buffer of <code>u32</code> words, copied in before and back after (only the ones the body stores to come back); scalars the function made before the launch come in a <code>params</code> buffer. Pipelines are cached by their WGSL. What the device cannot say (an <code>i64</code>, a loop, a size past the device's limits, a shader that fails validation) is <code>Ok(false)</code>: the launch goes on to the next device and finally the CPU, unless a target was named. Division by zero, shifts past the width and float edge cases follow WGSL, not the VM (no trap).</p>
+<h5 class="sub-heading">Built: native text (<code>crates/gpu-native</code>)</h5>
+<p><code>dark_lang_gpu_native::compile(&amp;kernel, &amp;target)</code> writes LLVM IR from the body and has LLVM's NVPTX or AMDGPU backend emit PTX or AMD GCN assembly (<code>Compiled { arch, args, llvm, assembly }</code>; <code>args</code> says which kernel parameter is which <code>buffers</code> entry or captured scalar, for the launch). The device is the one the body's <code>asm.block</code> names (<code>ptx</code>, <code>amdgcn</code>; two device architectures, or one that disagrees with the target, is an error), else the target's. The chip is the target's cpu (<code>sm_90</code>, <code>gfx942</code>; defaults <code>sm_70</code>, <code>gfx90a</code>). Supported: integers to 64 bits, <code>index</code> (<code>i64</code>), <code>f16</code>/<code>bf16</code>/<code>f32</code>/<code>f64</code>, <code>arith</code>, float <code>math</code> (LLVM intrinsics), <code>cf</code> blocks (block arguments are phis), <code>llvm.getelementptr</code>/<code>load</code>/<code>store</code>, <code>gpu.*</code> (ids are the hardware registers; sizes are the launch's constants; <code>gpu.shared</code> is an <code>addrspace(3)</code> global; <code>gpu.barrier</code> is <code>bar.sync</code> / <code>s_barrier</code>), <code>target.if</code> (answered for the device) and <code>asm.block</code> as inline assembly with the constraints the host path gives (PTX classes <code>b32/u32/s32</code> → <code>r</code>, 64 → <code>l</code>, 16 → <code>h</code>, <code>f32</code> → <code>f</code>, <code>f64</code> → <code>d</code>; AMD <code>vgpr*</code> → <code>v</code>, <code>sgpr*</code> → <code>s</code>). Calls, <code>llvm.alloca</code> and anything else are errors. Tested as text with a recording device (no hardware needed). Atomics are <code>atomicrmw</code> and <code>cmpxchg</code> (<code>addi</code>, <code>andi</code>, <code>ori</code>, <code>assign</code>, <code>maxs/u</code>, <code>mins/u</code>, <code>addf</code>, <code>maximumf</code>, <code>minimumf</code>). <code>gpu.shuffle</code> is <code>shfl.sync</code> (NVIDIA) and <code>ds.bpermute</code> (AMD). <code>gpu.subgroup_reduce</code> is the butterfly of <code>shfl.sync</code>/<code>ds.bpermute</code>. <code>gpu.mma</code> is loops of blocks of its own (the label a phi names for the edge out of a block is resolved after all blocks are written). <code>gpu.mma {units = &quot;tensor&quot;}</code> is <code>mma.sync</code> (see above; not run on a tensor core). The module is verified before the backend runs, so invalid IR is an error, not a crash. <code>gpu.all_reduce</code> is shared memory, a barrier and an unrolled combine (up to 64 threads). <code>Compiled::written</code> says which buffers the body stores to (a store through a pointer of unknown origin counts as all). Not built: a native <code>!llvm.ptr</code> for 128-bit values, optimization levels.</p>
+<h5 class="sub-heading">Built, not run: the drivers (<code>gpu_native::driver</code>)</h5>
+<p><code>driver::install(&amp;vm)</code> adds <code>Cuda</code> and <code>Hip</code>, each <code>dlopen</code>ing its library (<code>libcuda</code>, <code>libamdhip64</code>) the first time a kernel is launched. A machine without the driver has no such device, and the launch moves on. <strong>CUDA</strong>: <code>cuInit</code>, device 0's compute capability gives the target (<code>nvptx64-nvidia-cuda:sm_XY</code>), the PTX is loaded with <code>cuModuleLoadData</code> (the driver assembles it; modules are cached by kernel), buffers go to <code>cuMemAlloc</code>ed memory and back, <code>cuLaunchKernel</code>, <code>cuCtxSynchronize</code>. <strong>HIP</strong>: the same calls under HIP's names; the chip comes from <code>DARK_AMD_ARCH</code> (default <code>gfx90a</code>: HIP's way to ask is a struct that changes with the version), and the AMD object file is linked to a code object with <code>ld.lld</code> (on <code>PATH</code> or <code>DARK_LLD</code>). A kernel the backend cannot compile, one for the other vendor, or an argument type the launch has no bytes for (<code>f16</code>, odd integer widths) is not taken. <strong>None of this has run: this Mac has neither GPU.</strong> It follows the documented APIs, builds, and is checked to find no device; the first real run on hardware will likely need fixes.</p>
+<h5 class="sub-heading">Built: Metal itself (<code>crates/gpu-metal</code>)</h5>
+<p>LLVM has no backend for Apple's GPUs (AIR is undocumented), so this device writes <strong>Metal Shading Language</strong> and lets the Metal compiler make the library (<code>newLibraryWithSource</code>: what <code>xcrun metal</code> writes as a <code>.metallib</code>, made in memory, one pipeline for each distinct kernel). Its target is <code>air64-apple-macosx</code>, the same as the WebGPU device's on a Mac: the tool installs it first, so a kernel it takes never reaches WebGPU, and one it does not take (<code>Ok(false)</code>) goes on to WebGPU and then the CPU; <code>DARK_GPU_DEBUG=1</code> says why a device passed. What it takes that WGSL cannot say: 64-bit integers, <code>f16</code> and <code>bf16</code> natively, a barrier inside a loop, the real 32-lane simdgroup for <code>gpu.shuffle</code> and <code>gpu.subgroup_reduce</code>, all-reduce over any block size, and <code>gpu.mma {units = &quot;tensor&quot;}</code> as <code>simdgroup_float8x8</code> tiles for any tile of multiples of 8 by a block of one simdgroup (verified on this Mac). Control flow is the same switch machine as WGSL. Pointers are <code>device</code> or <code>threadgroup</code> byte pointers with the space known where they are made (so a pointer cannot be a block argument); buffers are <code>device uchar*</code> arguments copied in and (only the written ones) out; scalars come in one <code>constant</code> buffer. No <code>f64</code> (Metal has none), no inline assembly, 32-bit atomics only (no float atomics).</p>
+<h5 class="sub-heading">Built: <code>legalize-gpu-vectors</code></h5>
+<p>Vectors in a kernel are cut to the width a device has by a pass (<code>passes/legalize_gpu_vectors.rs</code>, registered by name; <code>LegalizeGpuVectorsPass { max_lanes }</code>, 4 by default: WGSL's <code>vec4</code>). Inside each <code>gpu.launch</code> a vector of more lanes than that stands for a list of pieces (<code>max_lanes</code> lanes each, the last with what is left), and what reads or makes it is rewritten piece by piece: lane-wise <code>arith.*</code> / <code>math.*</code> / <code>vector.fma</code> / <code>vector.splat</code>, <code>vector.extractelement</code> and <code>insertelement</code> at a constant position, <code>vector.reduction</code> (the pieces' reductions combined in order with the <code>arith</code> op of the kind: a float sum is summed piece by piece, not lane by lane), <code>llvm.load</code> and <code>llvm.store</code> (a load or store of each piece, the address moved on by the lanes before it), and block arguments (a vector carried around a loop is carried in pieces). Anything else on a wide vector, or a wide vector made outside the kernel, is <code>E201</code>, found before anything is changed. Vectors of no more than <code>max_lanes</code>, and everything outside a launch, are left alone. The pass is not in a default pipeline: each device emitter runs it itself, on a copy of the module (<code>vm::gpu::legalize_vectors</code>), for the lanes its device has, and emits the copy.</p>
+<h5 class="sub-heading">Built: vectors on the devices</h5>
+<p>The three emitters take vector types. <strong>Metal</strong>: <code>float4</code>, <code>half4</code>, <code>int4</code>, … of 2 to 4 lanes (wider ones are cut to 4; no <code>i64</code> or <code>bf16</code> vectors); lane-wise ops are the C operators, a compare gives <code>bool4</code> and <code>select</code> picks lane by lane, loads and stores go through the <code>packed_</code> types (no alignment beyond a lane's, so a vector may be anywhere in a buffer). <strong>WGSL</strong>: <code>vec2</code> to <code>vec4</code> of <code>i32</code>, <code>u32</code>, <code>f32</code>, <code>bool</code> (cut to 4); a vector is loaded and stored lane by lane from the <code>u32</code> words (so lanes are 4 bytes). <strong>Native</strong>: LLVM's <code>&lt;n x elem&gt;</code> of any lane count up to 16 (wider ones are cut to 16), loaded and stored with the alignment of a lane (a <code>!llvm.ptr</code> is a byte address: the backend therefore loads lane by lane unless something promises more). All three: <code>vector.splat</code>/<code>broadcast</code> of a scalar, <code>fma</code>, <code>extractelement</code>, <code>insertelement</code>, <code>reduction</code> (the lanes taken out and combined in order), and lane-wise <code>arith</code> and <code>math</code>. Also on all three: dense vector constants (a wide one is cut with its data by the legalizer), <code>vector.shuffle</code> of vectors of one length (not for wide ones), <code>shape_cast</code> that changes nothing, <code>bitcast</code>, and <code>create_mask</code>. <code>{alignment = N}</code> on an <code>llvm.load</code> or <code>llvm.store</code> promises the address is aligned: native then loads a vector whole (<code>ld.global.v4</code>, <code>dwordx4</code>), and Metal as a <code>float4</code> instead of a <code>packed_float4</code>.</p>
+<h2 class="book-heading" id="devices">Devices</h2>
+<p>Three ways to run a launch, tried in this order:</p>
+<p>1. <strong>native</strong>: NVIDIA (PTX, through the CUDA driver) or AMD (GCN code object, through HIP); 2. <strong>webgpu</strong>: <code>wgpu</code> (Metal, Vulkan, DX12), the kernel written as WGSL; 3. <strong>cpu</strong>: the VM, as built.</p>
+<p>A device is *present* when its driver loads and it reports a device. Probing happens once per VM, lazily, the first time a kernel is launched; nothing is loaded by a program without kernels.</p>
+<h5 class="sub-heading">Choosing</h5>
+<p><code>target.if</code> inside a launch body is <strong>not</strong> evaluated by <code>target-eval</code> (that pass answers against the module's target, the host, and a <code>gpu = &quot;nvidia&quot;</code> arm could never hold there). It stays until launch. Then, for each candidate device in the order above:</p>
+<p>1. the device is present; 2. the <code>target.if</code> chains of the body are answered against the <strong>device's target</strong> (its triple and chip): <code>arch</code> is <code>nvptx64</code>, <code>amdgcn</code>, <code>spirv64</code>, <code>air64</code> or the host's for the CPU; <code>gpu</code>, <code>cpu</code> (<code>sm_90</code>, <code>gfx942</code>), <code>compute_capability</code>, <code>gpu_feature</code> read the chip. In a chain the first arm that holds is taken, as everywhere else; the others are erased; 3. what is left compiles for the device (every op has a form there, see below).</p>
+<p>The first candidate for which all three hold runs the kernel. The result is cached by (kernel, device), so a launch in a loop chooses once.</p>
+<p>Consequences that fall out of the rules rather than being special cases:</p>
+<ul>
+  <li>a <code>ptx</code> arm holds only on an NVIDIA device, so a kernel with device assembly runs natively or not at all; it</li>
+</ul>
+<p>has no CPU form, and the launch fails with a diagnostic that names the arm and the devices it looked at when none holds;</p>
+<ul>
+  <li>a body with no <code>target.if</code> runs on the first present device that can compile it;</li>
+  <li>a kernel the WebGPU emitter cannot express (<code>i64</code>, <code>f64</code>, a raw pointer, a call) is skipped by WebGPU and</li>
+</ul>
+<p>falls to the CPU.</p>
+<h5 class="sub-heading">Choosing explicitly: a target triple</h5>
+<p>A device is a target, named by a triple like any other (<code>nvptx64-nvidia-cuda:sm_90</code>, <code>amdgcn-amd-amdhsa:gfx942</code>, <code>spirv64-unknown-vulkan1.3</code>, <code>air64-apple-macosx</code>; the part after <code>:</code> is the chip, as in <code>dark-lang-features</code>). There is no separate device vocabulary: the same triple answers the <code>target.if</code> queries and says where to run.</p>
+<ul>
+  <li><strong>Present devices are targets.</strong> Probing a driver gives each device's triple and chip (<code>sm_90</code> from the</li>
+</ul>
+<p>compute capability, <code>gfx942</code> from the agent, the adapter's backend and vendor for WebGPU).</p>
+<ul>
+  <li><strong>The route comes from the triple's architecture:</strong> <code>nvptx*</code> and <code>amdgcn</code> are native (PTX, GCN code object);</li>
+</ul>
+<p><code>spirv*</code> and <code>air*</code> are WebGPU (the Vulkan and Metal backends of <code>wgpu</code>); the host's own triple is the CPU.</p>
+<ul>
+  <li><strong>Explicit:</strong> a <code>target</code> attribute on the launch, <code>gpu.launch … attributes {target = &quot;nvptx64-nvidia-cuda:sm_90&quot;}</code>,</li>
+</ul>
+<p>names the target. Only a present device that matches runs it (a triple without a chip matches any chip), and there is no fallback: if none is present, no arm holds on it, or the kernel does not compile for it, the launch fails. For a whole run the same triple comes from <code>--gpu &lt;triple&gt;</code> on the tool or <code>DIL_GPU</code>; the attribute overrides them. The host triple (<code>--gpu aarch64-apple-macosx</code>) is how a test runs the CPU reference.</p>
+<ul>
+  <li><strong>Automatic</strong> (no triple anywhere): the candidates in the order above.</li>
+</ul>
+<p>In automatic mode a matching arm that does not compile is not final: the next device is tried. (An error would hide a working portable path behind a device that cannot take the arm.) Explicit mode never moves on.</p>
+<h2 class="book-heading" id="compiling-for-a-device">Compiling for a device</h2>
+<p>The body is <strong>outlined</strong> into a <code>gpu.module</code> with a kernel function: the values the body uses from outside become kernel arguments (scalars by value, buffers as device buffers). Nothing in a kernel may call the host: <code>func.call</code> of a function without a device form, an <code>!llvm.ptr</code> into host memory, <code>cf.panic</code> are errors for a device, and the CPU takes them as it does now.</p>
+<p><strong>Native.</strong> The kernel lowers to the <code>llvm</code> dialect, with <code>asm.block</code> as <code>llvm.inline_asm</code> (as the JIT does for the host), and LLVM's NVPTX or AMDGPU backend (the local LLVM has both) writes PTX or a code object. All device assembly in one kernel must be of one architecture. Launch is <code>cuLaunchKernel</code> / <code>hipModuleLaunchKernel</code> through <code>dlopen</code>ed <code>libcuda</code> / <code>libamdhip64</code>.</p>
+<p><strong>WebGPU.</strong> The body becomes a WGSL compute shader: <code>workgroup_size</code> from the block sizes (they must be constants), ids from the builtins, <code>gpu.barrier</code> is <code>workgroupBarrier()</code>, shared memory <code>var&lt;workgroup&gt;</code>. WGSL has 32-bit integers and floats (<code>f16</code> by extension), no 64-bit scalars, no pointers into storage, so a body that needs them is not expressible and is skipped.</p>
+<p><strong>CPU.</strong> As built. A device-only arm cannot run here.</p>
+<h2 class="book-heading" id="memory">Memory</h2>
+<p>A kernel's buffers are <code>memref</code>s the launch captures. Native and WebGPU kernels need them on the device:</p>
+<ul>
+  <li>a captured buffer is copied to the device before the launch and the ones the kernel writes are copied back</li>
+</ul>
+<p>after it (the launch is synchronous: the call returns when the kernel has finished);</p>
+<ul>
+  <li>which are written is found from the body (<code>memref.store</code>, <code>llvm.store</code>, <code>memref.copy</code> into them); a buffer</li>
+</ul>
+<p>with the <code>{mut}</code> or <code>{out}</code> ownership mode says so itself;</p>
+<ul>
+  <li>zero-copy and asynchronous launches (<code>gpu.wait</code>, streams) come later, with <code>gpu.alloc</code>.</li>
+</ul>
+<p>On the CPU a buffer is the host's memory and nothing is copied.</p>
+<h2 class="book-heading" id="status">Status</h2>
+<p>Everything in this document is built, except what is listed here as not done. <strong>Run on this machine (an Apple GPU): the CPU path, WebGPU and Metal.</strong> <strong>Checked as text or against a fake driver, never on the hardware: NVIDIA (PTX, <code>mma.sync</code>), AMD (GCN, MFMA) and the CUDA and HIP drivers.</strong> Expect fixes on the first real run there.</p>
+<p><strong>Not done, and why</strong></p>
+<ul>
+  <li><strong>Real asynchrony.</strong> A launch finishes before it returns; tokens (<code>-&gt; i64</code>) and streams (<code>gpu.create_stream</code>, <code>stream(%s)</code>) name an order that is already</li>
+</ul>
+<p>kept. Running a kernel after the caller has gone on would let it outlive the caller's stack memory (<code>llvm.alloca</code> buffers), and the GPU devices copy buffers on every launch, so there is nothing to overlap.</p>
+<ul>
+  <li><strong><code>f64</code>.</strong> Metal and WGSL have no double; native kernels have it.</li>
+  <li><strong>Inline assembly on Metal and WebGPU.</strong> Neither has any (AIR is undocumented; WGSL has none). Device assembly is <code>asm.block ptx</code> and <code>asm.block amdgcn</code>.</li>
+  <li><strong>Apple's matrix units beyond <code>simdgroup_float8x8</code></strong> and NVIDIA's/AMD's in other shapes or types than the ones above (<code>gpu.mma</code> is loops everywhere else).</li>
+  <li><strong><code>memref</code> in kernels.</strong> A kernel reads and writes <code>!llvm.ptr</code>s the launch lists in <code>buffers(…)</code>; a front end that has a <code>memref</code> gets its address with <code>memref.extract_aligned_pointer_as_index</code>.</li>
+  <li><strong>Vectors of more than one dimension</strong>, and the ops that need them (<code>vector.transpose</code>, <code>outerproduct</code>, <code>contract</code>); scalable vectors; <code>vector.transfer_*</code>.</li>
+  <li><strong>DX12</strong> has no triple of its own in the <code>features</code> crate: its adapters report the Vulkan one.</li>
+  <li><strong><code>gpu.shuffle</code> over a group wider than 32 lanes</strong> on NVIDIA/AMD, and <code>gpu.all_reduce</code> over more than 64 threads on NVIDIA/AMD/WebGPU (it is unrolled; Metal's is a loop).</li>
+  <li><strong>A check of what a device body may hold before launch.</strong> A kernel a device cannot take is found when it is launched (<code>Ok(false)</code>, and <code>DARK_GPU_DEBUG=1</code> says why).</li>
+</ul>
+<h2 class="book-heading" id="build-order">Build order</h2>
+<p>1. <strong>built:</strong> the <code>target</code> attribute (a triple) and device selection with the CPU as the only device; <code>target.if</code> kept in launch bodies and answered at launch. 2. <strong>built:</strong> <code>gpu.shared</code>, so barriers have something to protect (a <code>!llvm.ptr</code>; on WebGPU it becomes <code>var&lt;workgroup&gt;</code>, which needs a size known at compile time). 3. <strong>built (kernels without a loop or branch):</strong> WebGPU: WGSL emitter, <code>wgpu</code> device, buffer copies. Loops and branches done (the switch machine). Atomics: a buffer something updates atomically is <code>array&lt;atomic&lt;u32&gt;&gt;</code> and every access to it is atomic (<code>addi</code>, <code>andi</code>, <code>ori</code>, <code>assign</code>, <code>maxu</code>, <code>minu</code>, and compare-and-swap, which WGSL only has as a weak one: it may fail when the values are equal; no float or signed min/max). <code>gpu.shuffle</code> uses <code>subgroupShuffle</code> (naga takes it without <code>enable subgroups</code>; wgpu reports only a conservative narrowest subgroup of 4, so a wider group needs <code>limit_bucket</code> information the adapter often lacks). <code>f16</code> (<code>enable f16</code>, the device needs <code>SHADER_F16</code>): pointers are byte offsets, a 16-bit load unpacks half a word, and a 16-bit store clears and sets its half with atomics (the buffer becomes atomic), because the other half belongs to another thread. <code>gpu.subgroup_reduce</code> is butterfly <code>subgroupShuffleXor</code>; <code>gpu.mma</code> is two loops in the shader between <code>workgroupBarrier()</code>s. <code>bf16</code> is held as the <code>f32</code> of the same value and rounded to nearest-even after each operation (<code>brain_round</code>); 8- and 16-bit integers are held as a <code>u32</code> of their bits and wrapped after each operation (signed compares, divides and shifts sign-extend first); their loads are <code>extractBits</code> of a word and their stores clear and set the bits with atomics (the buffer is atomic), like <code>f16</code>. Conversions: <code>extsi</code>/<code>extui</code>/<code>trunci</code>, <code>extf</code>/<code>truncf</code> between <code>bf16</code> and <code>f32</code>, <code>index_cast</code>, <code>sitofp</code>/<code>uitofp</code> and <code>fptosi</code>/<code>fptoui</code> of these types. 4. <strong>built:</strong> native text: LLVM IR from the body, PTX / AMDGCN text (asserted on instructions, not byte-for-byte: the backend's output changes with its version). Needs no hardware. 5. <strong>built, untested on hardware:</strong> native launch: CUDA / HIP through the driver.</p>
+<h5 class="sub-heading"><code>device(…)</code></h5>
+<p><code>gpu.launch device(&quot;nvidia&quot;)</code> says which kind of device runs the kernel: a vendor (<code>nvidia</code>, <code>amd</code>, <code>apple</code>, <code>khronos</code>), <code>cpu</code> (the VM's own threads, no GPU), or <code>any</code>. Without the word it is <code>any</code>: the first device that takes the kernel, the CPU last. A launch for a vendor never falls back to the CPU (<code>no nvidia device is present</code>). Its body is a context for that vendor: the instructions of <code>nvvm</code> may stand in it, and a function with <code>target = {gpu = &quot;nvidia&quot;}</code> may be called from it (<code>verify-target-ops</code>); in a launch for <code>any</code> they need a <code>target.if {gpu = &quot;nvidia&quot;}</code> of their own.</p>
+
+      </article>
+      <nav class="prev-next" aria-label="Chapter pagination">
+  <a class="pager-card" href="irref-asm.html"><span class="pager-dir">← Previous</span><span class="pager-label">Inline assembly</span></a>
+  <a class="pager-card is-next" href="irref-stdlib.html"><span class="pager-dir">Next →</span><span class="pager-label">The first dialects: `arith` and `func`</span></a>
+</nav>
+
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    <aside class="toc" aria-label="On this page">
+  <div class="toc-title">On this page</div>
+  <ul class="toc-list">
+    <li><a class="toc-link" href="#built-the-dialect-and-the-cpu">Built: the dialect and the CPU</a></li>
+    <li><a class="toc-link" href="#devices">Devices</a></li>
+    <li><a class="toc-link" href="#compiling-for-a-device">Compiling for a device</a></li>
+    <li><a class="toc-link" href="#memory">Memory</a></li>
+    <li><a class="toc-link" href="#status">Status</a></li>
+    <li><a class="toc-link" href="#build-order">Build order</a></li>
+  </ul>
+</aside>
+
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

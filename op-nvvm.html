@@ -1,0 +1,1392 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>nvvm — IR operations</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-book">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="ops.html">IR operations</a><span class="crumb-sep">/</span><span class="crumb-current">nvvm</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="nav-group">
+  <div class="nav-group-title"><a href="ir.html">The IR guide</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="ir-getting-started.html"><span class="nav-link-name">Getting started with DIL</span></a></li>
+    <li><a class="nav-link" href="ir-syntax.html"><span class="nav-link-name">The two syntaxes</span></a></li>
+    <li><a class="nav-link" href="ir-values-and-types.html"><span class="nav-link-name">Values and types</span></a></li>
+    <li><a class="nav-link" href="ir-control-flow.html"><span class="nav-link-name">Control flow</span></a></li>
+    <li><a class="nav-link" href="ir-memory.html"><span class="nav-link-name">Memory</span></a></li>
+    <li><a class="nav-link" href="ir-attributes.html"><span class="nav-link-name">Attributes with a meaning</span></a></li>
+    <li><a class="nav-link" href="ir-passes.html"><span class="nav-link-name">Passes and pipelines</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="irref.html">IR reference</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="irref-overview.html"><span class="nav-link-name">DIL language reference</span></a></li>
+    <li><a class="nav-link" href="irref-lexical.html"><span class="nav-link-name">Lexical structure</span></a></li>
+    <li><a class="nav-link" href="irref-types.html"><span class="nav-link-name">Types</span></a></li>
+    <li><a class="nav-link" href="irref-attributes.html"><span class="nav-link-name">Attributes</span></a></li>
+    <li><a class="nav-link" href="irref-aliases.html"><span class="nav-link-name">Aliases</span></a></li>
+    <li><a class="nav-link" href="irref-operations.html"><span class="nav-link-name">Operations</span></a></li>
+    <li><a class="nav-link" href="irref-grammar.html"><span class="nav-link-name">Grammar</span></a></li>
+    <li><a class="nav-link" href="irref-affine.html"><span class="nav-link-name">Affine maps and sets</span></a></li>
+    <li><a class="nav-link" href="irref-panics.html"><span class="nav-link-name">Panics, format strings and capture tables</span></a></li>
+    <li><a class="nav-link" href="irref-generics.html"><span class="nav-link-name">Generics (rewrite)</span></a></li>
+    <li><a class="nav-link" href="irref-asm.html"><span class="nav-link-name">Inline assembly</span></a></li>
+    <li><a class="nav-link" href="irref-gpu.html"><span class="nav-link-name">GPU kernels</span></a></li>
+    <li><a class="nav-link" href="irref-stdlib.html"><span class="nav-link-name">The first dialects: <code>arith</code> and <code>func</code></span></a></li>
+    <li><a class="nav-link" href="irref-verify.html"><span class="nav-link-name">Checking and the standard pipeline</span></a></li>
+    <li><a class="nav-link" href="irref-verification.html"><span class="nav-link-name">Verification (design; phases 0 to 2 built, phase 3 started)</span></a></li>
+    <li><a class="nav-link" href="irref-declarative.html"><span class="nav-link-name">Declarative op descriptions</span></a></li>
+    <li><a class="nav-link" href="irref-dialects.html"><span class="nav-link-name">Writing a dialect</span></a></li>
+    <li><a class="nav-link" href="irref-builder.html"><span class="nav-link-name">The builder</span></a></li>
+    <li><a class="nav-link" href="irref-converter.html"><span class="nav-link-name">From text to IR: the converter</span></a></li>
+    <li><a class="nav-link" href="irref-recovery.html"><span class="nav-link-name">Error recovery</span></a></li>
+    <li><a class="nav-link" href="irref-testing.html"><span class="nav-link-name">Testing</span></a></li>
+    <li><a class="nav-link" href="irref-vm.html"><span class="nav-link-name">The VM</span></a></li>
+    <li><a class="nav-link" href="irref-jit.html"><span class="nav-link-name">The JIT</span></a></li>
+    <li><a class="nav-link" href="irref-differences.html"><span class="nav-link-name">Differences from MLIR, planned work, limits</span></a></li>
+    <li><a class="nav-link" href="irref-leftovers.html"><span class="nav-link-name">Leftovers: known limitations and caveats</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="ops.html">IR operations</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="op-acc.html"><span class="nav-link-name">acc</span></a></li>
+    <li><a class="nav-link" href="op-affine.html"><span class="nav-link-name">affine</span></a></li>
+    <li><a class="nav-link" href="op-amdgpu.html"><span class="nav-link-name">amdgpu</span></a></li>
+    <li><a class="nav-link" href="op-arith.html"><span class="nav-link-name">arith</span></a></li>
+    <li><a class="nav-link" href="op-arm_neon.html"><span class="nav-link-name">arm_neon</span></a></li>
+    <li><a class="nav-link" href="op-arm_sme.html"><span class="nav-link-name">arm_sme</span></a></li>
+    <li><a class="nav-link" href="op-arm_sve.html"><span class="nav-link-name">arm_sve</span></a></li>
+    <li><a class="nav-link" href="op-array.html"><span class="nav-link-name">array</span></a></li>
+    <li><a class="nav-link" href="op-asm.html"><span class="nav-link-name">asm</span></a></li>
+    <li><a class="nav-link" href="op-async.html"><span class="nav-link-name">async</span></a></li>
+    <li><a class="nav-link" href="op-bufferization.html"><span class="nav-link-name">bufferization</span></a></li>
+    <li><a class="nav-link" href="op-builtin.html"><span class="nav-link-name">builtin</span></a></li>
+    <li><a class="nav-link" href="op-cf.html"><span class="nav-link-name">cf</span></a></li>
+    <li><a class="nav-link" href="op-complex.html"><span class="nav-link-name">complex</span></a></li>
+    <li><a class="nav-link" href="op-contract.html"><span class="nav-link-name">contract</span></a></li>
+    <li><a class="nav-link" href="op-coro.html"><span class="nav-link-name">coro</span></a></li>
+    <li><a class="nav-link" href="op-dyn.html"><span class="nav-link-name">dyn</span></a></li>
+    <li><a class="nav-link" href="op-emitc.html"><span class="nav-link-name">emitc</span></a></li>
+    <li><a class="nav-link" href="op-func.html"><span class="nav-link-name">func</span></a></li>
+    <li><a class="nav-link" href="op-gen.html"><span class="nav-link-name">gen</span></a></li>
+    <li><a class="nav-link" href="op-gpu.html"><span class="nav-link-name">gpu</span></a></li>
+    <li><a class="nav-link" href="op-index.html"><span class="nav-link-name">index</span></a></li>
+    <li><a class="nav-link" href="op-irdl.html"><span class="nav-link-name">irdl</span></a></li>
+    <li><a class="nav-link" href="op-layout.html"><span class="nav-link-name">layout</span></a></li>
+    <li><a class="nav-link" href="op-linalg.html"><span class="nav-link-name">linalg</span></a></li>
+    <li><a class="nav-link" href="op-llvm.html"><span class="nav-link-name">llvm</span></a></li>
+    <li><a class="nav-link" href="op-math.html"><span class="nav-link-name">math</span></a></li>
+    <li><a class="nav-link" href="op-memref.html"><span class="nav-link-name">memref</span></a></li>
+    <li><a class="nav-link" href="op-mpi.html"><span class="nav-link-name">mpi</span></a></li>
+    <li><a class="nav-link" href="op-nvgpu.html"><span class="nav-link-name">nvgpu</span></a></li>
+    <li><a class="nav-link is-active" href="op-nvvm.html"><span class="nav-link-name">nvvm</span></a></li>
+    <li><a class="nav-link" href="op-omp.html"><span class="nav-link-name">omp</span></a></li>
+    <li><a class="nav-link" href="op-pdl.html"><span class="nav-link-name">pdl</span></a></li>
+    <li><a class="nav-link" href="op-pdl_interp.html"><span class="nav-link-name">pdl_interp</span></a></li>
+    <li><a class="nav-link" href="op-quant.html"><span class="nav-link-name">quant</span></a></li>
+    <li><a class="nav-link" href="op-rewrite.html"><span class="nav-link-name">rewrite</span></a></li>
+    <li><a class="nav-link" href="op-rocdl.html"><span class="nav-link-name">rocdl</span></a></li>
+    <li><a class="nav-link" href="op-scf.html"><span class="nav-link-name">scf</span></a></li>
+    <li><a class="nav-link" href="op-shape.html"><span class="nav-link-name">shape</span></a></li>
+    <li><a class="nav-link" href="op-shard.html"><span class="nav-link-name">shard</span></a></li>
+    <li><a class="nav-link" href="op-smt.html"><span class="nav-link-name">smt</span></a></li>
+    <li><a class="nav-link" href="op-sparse_tensor.html"><span class="nav-link-name">sparse_tensor</span></a></li>
+    <li><a class="nav-link" href="op-spirv.html"><span class="nav-link-name">spirv</span></a></li>
+    <li><a class="nav-link" href="op-struct.html"><span class="nav-link-name">struct</span></a></li>
+    <li><a class="nav-link" href="op-target.html"><span class="nav-link-name">target</span></a></li>
+    <li><a class="nav-link" href="op-tensor.html"><span class="nav-link-name">tensor</span></a></li>
+    <li><a class="nav-link" href="op-tosa.html"><span class="nav-link-name">tosa</span></a></li>
+    <li><a class="nav-link" href="op-transform.html"><span class="nav-link-name">transform</span></a></li>
+    <li><a class="nav-link" href="op-type.html"><span class="nav-link-name">type</span></a></li>
+    <li><a class="nav-link" href="op-ub.html"><span class="nav-link-name">ub</span></a></li>
+    <li><a class="nav-link" href="op-vcix.html"><span class="nav-link-name">vcix</span></a></li>
+    <li><a class="nav-link" href="op-vector.html"><span class="nav-link-name">vector</span></a></li>
+    <li><a class="nav-link" href="op-wasmssa.html"><span class="nav-link-name">wasmssa</span></a></li>
+    <li><a class="nav-link" href="op-x86.html"><span class="nav-link-name">x86</span></a></li>
+    <li><a class="nav-link" href="op-xegpu.html"><span class="nav-link-name">xegpu</span></a></li>
+    <li><a class="nav-link" href="op-xevm.html"><span class="nav-link-name">xevm</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="book.html">The language →</a></div>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">IR operations</div>
+<h1>nvvm</h1>
+<p>NVIDIA's intrinsics as operations, mirrored from MLIR's <code>nvvm</code>.</p>
+<p>219 operations.</p>
+<h2 class="book-heading" id="nvvm-addf">nvvm.addf</h2>
+<p>Operands: <code>lhs,rhs</code></p>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.addf&quot;</span>(%lhs, %rhs) : (type-of-lhs, type-of-rhs) -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-bar-warp-sync">nvvm.bar.warp.sync</h2>
+<p>Operands: <code>mask</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;nvvm.bar.warp.sync&quot;</span>(%mask) : (type-of-mask) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-barrier">nvvm.barrier</h2>
+<p>Operands: <code>barrierId,numberOfThreads</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;nvvm.barrier&quot;</span>(%barrierId, %numberOfThreads) : (type-of-barrierId, type-of-numberOfThreads) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-barrier-arrive">nvvm.barrier.arrive</h2>
+<p>Operands: <code>barrierId,numberOfThreads</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;nvvm.barrier.arrive&quot;</span>(%barrierId, %numberOfThreads) : (type-of-barrierId, type-of-numberOfThreads) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-barrier-reduction">nvvm.barrier.reduction</h2>
+<p>Operands: <code>barrierId,reductionPredicate</code></p>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.barrier.reduction&quot;</span>(%barrierId, %reductionPredicate) : (type-of-barrierId, type-of-reductionPredicate) -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-breakpoint">nvvm.breakpoint</h2>
+<p><code>nvvm</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;nvvm.breakpoint&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-cluster-arrive">nvvm.cluster.arrive</h2>
+<p><code>nvvm</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;nvvm.cluster.arrive&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-cluster-arrive-relaxed">nvvm.cluster.arrive.relaxed</h2>
+<p><code>nvvm</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;nvvm.cluster.arrive.relaxed&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-cluster-wait">nvvm.cluster.wait</h2>
+<p><code>nvvm</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;nvvm.cluster.wait&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-clusterlaunchcontrol-query-cancel">nvvm.clusterlaunchcontrol.query.cancel</h2>
+<p>Operands: <code>try_cancel_response</code></p>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.clusterlaunchcontrol.query.cancel&quot;</span>(%try_cancel_response) : (type-of-try_cancel_response) -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-clusterlaunchcontrol-try-cancel">nvvm.clusterlaunchcontrol.try.cancel</h2>
+<p>Operands: <code>smemAddress,mbarrier</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;nvvm.clusterlaunchcontrol.try.cancel&quot;</span>(%smemAddress, %mbarrier) : (type-of-smemAddress, type-of-mbarrier) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-convert-bf16x2-to-f4x2">nvvm.convert.bf16x2.to.f4x2</h2>
+<p>Operands: <code>src,scale_factor</code></p>
+<p>Results: <code>dst</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%dst = <span class="tok-str">&quot;nvvm.convert.bf16x2.to.f4x2&quot;</span>(%src, %scale_factor) : (type-of-src, type-of-scale_factor) -&gt; (type-of-dst)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-convert-bf16x2-to-f6x2">nvvm.convert.bf16x2.to.f6x2</h2>
+<p>Operands: <code>src,scale_factor</code></p>
+<p>Results: <code>dst</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%dst = <span class="tok-str">&quot;nvvm.convert.bf16x2.to.f6x2&quot;</span>(%src, %scale_factor) : (type-of-src, type-of-scale_factor) -&gt; (type-of-dst)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-convert-bf16x2-to-f8x2">nvvm.convert.bf16x2.to.f8x2</h2>
+<p>Operands: <code>src,scale_factor</code></p>
+<p>Results: <code>dst</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%dst = <span class="tok-str">&quot;nvvm.convert.bf16x2.to.f8x2&quot;</span>(%src, %scale_factor) : (type-of-src, type-of-scale_factor) -&gt; (type-of-dst)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-convert-bf16x2-to-s2f6x2">nvvm.convert.bf16x2.to.s2f6x2</h2>
+<p>Operands: <code>src,scaleFactor</code></p>
+<p>Results: <code>dst</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%dst = <span class="tok-str">&quot;nvvm.convert.bf16x2.to.s2f6x2&quot;</span>(%src, %scaleFactor) : (type-of-src, type-of-scaleFactor) -&gt; (type-of-dst)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-convert-f16x2-to-f4x2">nvvm.convert.f16x2.to.f4x2</h2>
+<p>Operands: <code>src,scale_factor</code></p>
+<p>Results: <code>dst</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%dst = <span class="tok-str">&quot;nvvm.convert.f16x2.to.f4x2&quot;</span>(%src, %scale_factor) : (type-of-src, type-of-scale_factor) -&gt; (type-of-dst)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-convert-f16x2-to-f6x2">nvvm.convert.f16x2.to.f6x2</h2>
+<p>Operands: <code>src,scale_factor</code></p>
+<p>Results: <code>dst</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%dst = <span class="tok-str">&quot;nvvm.convert.f16x2.to.f6x2&quot;</span>(%src, %scale_factor) : (type-of-src, type-of-scale_factor) -&gt; (type-of-dst)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-convert-f16x2-to-f8x2">nvvm.convert.f16x2.to.f8x2</h2>
+<p>Operands: <code>a,scale_factor</code></p>
+<p>Results: <code>dst</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%dst = <span class="tok-str">&quot;nvvm.convert.f16x2.to.f8x2&quot;</span>(%a, %scale_factor) : (type-of-a, type-of-scale_factor) -&gt; (type-of-dst)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-convert-f32x2-to-bf16x2">nvvm.convert.f32x2.to.bf16x2</h2>
+<p>Operands: <code>src_hi,src_lo,random_bits</code></p>
+<p>Results: <code>dst</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%dst = <span class="tok-str">&quot;nvvm.convert.f32x2.to.bf16x2&quot;</span>(%src_hi, %src_lo, %random_bits) : (type-of-src_hi, type-of-src_lo, type-of-random_bits) -&gt; (type-of-dst)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-convert-f32x2-to-f16x2">nvvm.convert.f32x2.to.f16x2</h2>
+<p>Operands: <code>src_hi,src_lo,random_bits</code></p>
+<p>Results: <code>dst</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%dst = <span class="tok-str">&quot;nvvm.convert.f32x2.to.f16x2&quot;</span>(%src_hi, %src_lo, %random_bits) : (type-of-src_hi, type-of-src_lo, type-of-random_bits) -&gt; (type-of-dst)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-convert-f32x2-to-f4x2">nvvm.convert.f32x2.to.f4x2</h2>
+<p>Operands: <code>a,b,scale_factor</code></p>
+<p>Results: <code>dst</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%dst = <span class="tok-str">&quot;nvvm.convert.f32x2.to.f4x2&quot;</span>(%a, %b, %scale_factor) : (type-of-a, type-of-b, type-of-scale_factor) -&gt; (type-of-dst)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-convert-f32x2-to-f6x2">nvvm.convert.f32x2.to.f6x2</h2>
+<p>Operands: <code>a,b,scale_factor</code></p>
+<p>Results: <code>dst</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%dst = <span class="tok-str">&quot;nvvm.convert.f32x2.to.f6x2&quot;</span>(%a, %b, %scale_factor) : (type-of-a, type-of-b, type-of-scale_factor) -&gt; (type-of-dst)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-convert-f32x2-to-f8x2">nvvm.convert.f32x2.to.f8x2</h2>
+<p>Operands: <code>a,b,scale_factor</code></p>
+<p>Results: <code>dst</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%dst = <span class="tok-str">&quot;nvvm.convert.f32x2.to.f8x2&quot;</span>(%a, %b, %scale_factor) : (type-of-a, type-of-b, type-of-scale_factor) -&gt; (type-of-dst)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-convert-f32x2-to-s2f6x2">nvvm.convert.f32x2.to.s2f6x2</h2>
+<p>Operands: <code>a,b,scaleFactor</code></p>
+<p>Results: <code>dst</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%dst = <span class="tok-str">&quot;nvvm.convert.f32x2.to.s2f6x2&quot;</span>(%a, %b, %scaleFactor) : (type-of-a, type-of-b, type-of-scaleFactor) -&gt; (type-of-dst)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-convert-f32x4-to-f4x4">nvvm.convert.f32x4.to.f4x4</h2>
+<p>Operands: <code>src,rbits</code></p>
+<p>Results: <code>dst</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%dst = <span class="tok-str">&quot;nvvm.convert.f32x4.to.f4x4&quot;</span>(%src, %rbits) : (type-of-src, type-of-rbits) -&gt; (type-of-dst)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-convert-f32x4-to-f6x4">nvvm.convert.f32x4.to.f6x4</h2>
+<p>Operands: <code>src,rbits</code></p>
+<p>Results: <code>dst</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%dst = <span class="tok-str">&quot;nvvm.convert.f32x4.to.f6x4&quot;</span>(%src, %rbits) : (type-of-src, type-of-rbits) -&gt; (type-of-dst)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-convert-f32x4-to-f8x4">nvvm.convert.f32x4.to.f8x4</h2>
+<p>Operands: <code>src,rbits</code></p>
+<p>Results: <code>dst</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%dst = <span class="tok-str">&quot;nvvm.convert.f32x4.to.f8x4&quot;</span>(%src, %rbits) : (type-of-src, type-of-rbits) -&gt; (type-of-dst)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-convert-f4x2-to-bf16x2">nvvm.convert.f4x2.to.bf16x2</h2>
+<p>Operands: <code>src,scaleFactor</code></p>
+<p>Results: <code>dst</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%dst = <span class="tok-str">&quot;nvvm.convert.f4x2.to.bf16x2&quot;</span>(%src, %scaleFactor) : (type-of-src, type-of-scaleFactor) -&gt; (type-of-dst)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-convert-f4x2-to-f16x2">nvvm.convert.f4x2.to.f16x2</h2>
+<p>Operands: <code>src</code></p>
+<p>Results: <code>dst</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%dst = <span class="tok-str">&quot;nvvm.convert.f4x2.to.f16x2&quot;</span>(%src) : (type-of-src) -&gt; (type-of-dst)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-convert-f6x2-to-bf16x2">nvvm.convert.f6x2.to.bf16x2</h2>
+<p>Operands: <code>src,scaleFactor</code></p>
+<p>Results: <code>dst</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%dst = <span class="tok-str">&quot;nvvm.convert.f6x2.to.bf16x2&quot;</span>(%src, %scaleFactor) : (type-of-src, type-of-scaleFactor) -&gt; (type-of-dst)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-convert-f6x2-to-f16x2">nvvm.convert.f6x2.to.f16x2</h2>
+<p>Operands: <code>src</code></p>
+<p>Results: <code>dst</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%dst = <span class="tok-str">&quot;nvvm.convert.f6x2.to.f16x2&quot;</span>(%src) : (type-of-src) -&gt; (type-of-dst)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-convert-f8x2-to-bf16x2">nvvm.convert.f8x2.to.bf16x2</h2>
+<p>Operands: <code>src,scaleFactor</code></p>
+<p>Results: <code>dst</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%dst = <span class="tok-str">&quot;nvvm.convert.f8x2.to.bf16x2&quot;</span>(%src, %scaleFactor) : (type-of-src, type-of-scaleFactor) -&gt; (type-of-dst)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-convert-f8x2-to-f16x2">nvvm.convert.f8x2.to.f16x2</h2>
+<p>Operands: <code>src</code></p>
+<p>Results: <code>dst</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%dst = <span class="tok-str">&quot;nvvm.convert.f8x2.to.f16x2&quot;</span>(%src) : (type-of-src) -&gt; (type-of-dst)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-convert-float-to-tf32">nvvm.convert.float.to.tf32</h2>
+<p>Operands: <code>src</code></p>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.convert.float.to.tf32&quot;</span>(%src) : (type-of-src) -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-convert-s2f6x2-to-bf16x2">nvvm.convert.s2f6x2.to.bf16x2</h2>
+<p>Operands: <code>src,scaleFactor</code></p>
+<p>Results: <code>dst</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%dst = <span class="tok-str">&quot;nvvm.convert.s2f6x2.to.bf16x2&quot;</span>(%src, %scaleFactor) : (type-of-src, type-of-scaleFactor) -&gt; (type-of-dst)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-cos">nvvm.cos</h2>
+<p>Operands: <code>src</code></p>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.cos&quot;</span>(%src) : (type-of-src) -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-cp-async-bulk-commit-group">nvvm.cp.async.bulk.commit.group</h2>
+<p><code>nvvm</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;nvvm.cp.async.bulk.commit.group&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-cp-async-bulk-global-shared-cta">nvvm.cp.async.bulk.global.shared.cta</h2>
+<p>Operands: <code>dstMem,srcMem,size,l2CacheHint,byteMask</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;nvvm.cp.async.bulk.global.shared.cta&quot;</span>(%dstMem, %srcMem, %size, %l2CacheHint, %byteMask) : (type-of-dstMem, type-of-srcMem, type-of-size, type-of-l2CacheHint, type-of-byteMask) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-cp-async-bulk-prefetch">nvvm.cp.async.bulk.prefetch</h2>
+<p>Operands: <code>srcMem,size,l2CacheHint</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;nvvm.cp.async.bulk.prefetch&quot;</span>(%srcMem, %size, %l2CacheHint) : (type-of-srcMem, type-of-size, type-of-l2CacheHint) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-cp-async-bulk-shared-cluster-global">nvvm.cp.async.bulk.shared.cluster.global</h2>
+<p>Operands: <code>dstMem,srcMem,mbar,size,multicastMask,l2CacheHint</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;nvvm.cp.async.bulk.shared.cluster.global&quot;</span>(%dstMem, %srcMem, %mbar, %size, %multicastMask, %l2CacheHint) : (type-of-dstMem, type-of-srcMem, type-of-mbar, type-of-size, type-of-multicastMask, type-of-l2CacheHint) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-cp-async-bulk-shared-cluster-shared-cta">nvvm.cp.async.bulk.shared.cluster.shared.cta</h2>
+<p>Operands: <code>dstMem,srcMem,mbar,size</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;nvvm.cp.async.bulk.shared.cluster.shared.cta&quot;</span>(%dstMem, %srcMem, %mbar, %size) : (type-of-dstMem, type-of-srcMem, type-of-mbar, type-of-size) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-cp-async-bulk-tensor-global-shared-cta">nvvm.cp.async.bulk.tensor.global.shared.cta</h2>
+<p>Operands: <code>tmaDescriptor,srcMem,coordinates*,l2CacheHint,predicate</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;nvvm.cp.async.bulk.tensor.global.shared.cta&quot;</span>(%tmaDescriptor, %srcMem, %coordinates*, %l2CacheHint, %predicate) : (type-of-tmaDescriptor, type-of-srcMem, type-of-coordinates*, type-of-l2CacheHint, type-of-predicate) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-cp-async-bulk-tensor-global-shared-cta-override">nvvm.cp.async.bulk.tensor.global.shared.cta.override</h2>
+<p>Operands: <code>tmaDescriptor,srcMem,overrideAddr,coordinates*,tensorSize*,lowerStride*,upperStride,l2CacheHint</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;nvvm.cp.async.bulk.tensor.global.shared.cta.override&quot;</span>(%tmaDescriptor, %srcMem, %overrideAddr, %coordinates*, %tensorSize*, %lowerStride*, %upperStride, %l2CacheHint) : (type-of-tmaDescriptor, type-of-srcMem, type-of-overrideAddr, type-of-coordinates*, type-of-tensorSize*, type-of-lowerStride*, type-of-upperStride, type-of-l2CacheHint) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-cp-async-bulk-tensor-prefetch">nvvm.cp.async.bulk.tensor.prefetch</h2>
+<p>Operands: <code>tmaDescriptor,coordinates*,im2colOffsets*,l2CacheHint</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;nvvm.cp.async.bulk.tensor.prefetch&quot;</span>(%tmaDescriptor, %coordinates*, %im2colOffsets*, %l2CacheHint) : (type-of-tmaDescriptor, type-of-coordinates*, type-of-im2colOffsets*, type-of-l2CacheHint) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-cp-async-bulk-tensor-reduce">nvvm.cp.async.bulk.tensor.reduce</h2>
+<p>Operands: <code>tmaDescriptor,srcMem,coordinates*,l2CacheHint</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;nvvm.cp.async.bulk.tensor.reduce&quot;</span>(%tmaDescriptor, %srcMem, %coordinates*, %l2CacheHint) : (type-of-tmaDescriptor, type-of-srcMem, type-of-coordinates*, type-of-l2CacheHint) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-cp-async-bulk-tensor-reduce-override">nvvm.cp.async.bulk.tensor.reduce.override</h2>
+<p>Operands: <code>tmaDescriptor,srcMem,overrideAddr,coordinates*,tensorSize*,lowerStride*,upperStride,l2CacheHint</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;nvvm.cp.async.bulk.tensor.reduce.override&quot;</span>(%tmaDescriptor, %srcMem, %overrideAddr, %coordinates*, %tensorSize*, %lowerStride*, %upperStride, %l2CacheHint) : (type-of-tmaDescriptor, type-of-srcMem, type-of-overrideAddr, type-of-coordinates*, type-of-tensorSize*, type-of-lowerStride*, type-of-upperStride, type-of-l2CacheHint) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-cp-async-bulk-tensor-shared-cluster-global">nvvm.cp.async.bulk.tensor.shared.cluster.global</h2>
+<p>Operands: <code>dstMem,tmaDescriptor,coordinates*,mbar,im2colOffsets*,multicastMask,l2CacheHint,predicate</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;nvvm.cp.async.bulk.tensor.shared.cluster.global&quot;</span>(%dstMem, %tmaDescriptor, %coordinates*, %mbar, %im2colOffsets*, %multicastMask, %l2CacheHint, %predicate) : (type-of-dstMem, type-of-tmaDescriptor, type-of-coordinates*, type-of-mbar, type-of-im2colOffsets*, type-of-multicastMask, type-of-l2CacheHint, type-of-predicate) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-cp-async-bulk-wait-group">nvvm.cp.async.bulk.wait_group</h2>
+<p><code>nvvm</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;nvvm.cp.async.bulk.wait_group&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-cp-async-commit-group">nvvm.cp.async.commit.group</h2>
+<p><code>nvvm</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;nvvm.cp.async.commit.group&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-cp-async-mbarrier-arrive">nvvm.cp.async.mbarrier.arrive</h2>
+<p>Operands: <code>addr</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;nvvm.cp.async.mbarrier.arrive&quot;</span>(%addr) : (type-of-addr) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-cp-async-shared-global">nvvm.cp.async.shared.global</h2>
+<p>Operands: <code>dst,src,cpSize</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;nvvm.cp.async.shared.global&quot;</span>(%dst, %src, %cpSize) : (type-of-dst, type-of-src, type-of-cpSize) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-cp-async-wait-group">nvvm.cp.async.wait.group</h2>
+<p><code>nvvm</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;nvvm.cp.async.wait.group&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-divf">nvvm.divf</h2>
+<p>Operands: <code>lhs,rhs</code></p>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.divf&quot;</span>(%lhs, %rhs) : (type-of-lhs, type-of-rhs) -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-dot-accumulate-2way">nvvm.dot.accumulate.2way</h2>
+<p>Operands: <code>a,b,c</code></p>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.dot.accumulate.2way&quot;</span>(%a, %b, %c) : (type-of-a, type-of-b, type-of-c) -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-dot-accumulate-4way">nvvm.dot.accumulate.4way</h2>
+<p>Operands: <code>a,b,c</code></p>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.dot.accumulate.4way&quot;</span>(%a, %b, %c) : (type-of-a, type-of-b, type-of-c) -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-elect-sync">nvvm.elect.sync</h2>
+<p>Operands: <code>membermask</code></p>
+<p>Results: <code>pred</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%pred = <span class="tok-str">&quot;nvvm.elect.sync&quot;</span>(%membermask) : (type-of-membermask) -&gt; (type-of-pred)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-ex2">nvvm.ex2</h2>
+<p>Operands: <code>src</code></p>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.ex2&quot;</span>(%src) : (type-of-src) -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-exit">nvvm.exit</h2>
+<p><code>nvvm</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;nvvm.exit&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-fence-mbarrier-init">nvvm.fence.mbarrier.init</h2>
+<p><code>nvvm</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;nvvm.fence.mbarrier.init&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-fence-proxy">nvvm.fence.proxy</h2>
+<p><code>nvvm</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;nvvm.fence.proxy&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-fence-proxy-acquire">nvvm.fence.proxy.acquire</h2>
+<p>Operands: <code>addr,size</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;nvvm.fence.proxy.acquire&quot;</span>(%addr, %size) : (type-of-addr, type-of-size) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-fence-proxy-release">nvvm.fence.proxy.release</h2>
+<p><code>nvvm</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;nvvm.fence.proxy.release&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-fence-proxy-sync-restrict">nvvm.fence.proxy.sync_restrict</h2>
+<p><code>nvvm</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;nvvm.fence.proxy.sync_restrict&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-fence-sc-cluster">nvvm.fence.sc.cluster</h2>
+<p><code>nvvm</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;nvvm.fence.sc.cluster&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-fence-sync-restrict">nvvm.fence.sync_restrict</h2>
+<p><code>nvvm</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;nvvm.fence.sync_restrict&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-fma">nvvm.fma</h2>
+<p>Operands: <code>a,b,c</code></p>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.fma&quot;</span>(%a, %b, %c) : (type-of-a, type-of-b, type-of-c) -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-griddepcontrol">nvvm.griddepcontrol</h2>
+<p><code>nvvm</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;nvvm.griddepcontrol&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-inline-ptx">nvvm.inline_ptx</h2>
+<p>Operands: <code>readOnlyArgs*,readWriteArgs*,predicate</code></p>
+<p>Results: <code>writeOnlyArgs*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%writeOnlyArgs* = <span class="tok-str">&quot;nvvm.inline_ptx&quot;</span>(%readOnlyArgs*, %readWriteArgs*, %predicate) : (type-of-readOnlyArgs*, type-of-readWriteArgs*, type-of-predicate) -&gt; (type-of-writeOnlyArgs*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-ldmatrix">nvvm.ldmatrix</h2>
+<p>Operands: <code>ptr</code></p>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.ldmatrix&quot;</span>(%ptr) : (type-of-ptr) -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-log2">nvvm.log2</h2>
+<p>Operands: <code>src</code></p>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.log2&quot;</span>(%src) : (type-of-src) -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-mapa">nvvm.mapa</h2>
+<p>Operands: <code>a,b</code></p>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.mapa&quot;</span>(%a, %b) : (type-of-a, type-of-b) -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-match-sync">nvvm.match.sync</h2>
+<p>Operands: <code>thread_mask,val</code></p>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.match.sync&quot;</span>(%thread_mask, %val) : (type-of-thread_mask, type-of-val) -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-mbarrier-arrive">nvvm.mbarrier.arrive</h2>
+<p>Operands: <code>addr,count,multicastMask</code></p>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.mbarrier.arrive&quot;</span>(%addr, %count, %multicastMask) : (type-of-addr, type-of-count, type-of-multicastMask) -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-mbarrier-arrive-expect-tx">nvvm.mbarrier.arrive.expect_tx</h2>
+<p>Operands: <code>addr,txcount,multicastMask,predicate</code></p>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.mbarrier.arrive.expect_tx&quot;</span>(%addr, %txcount, %multicastMask, %predicate) : (type-of-addr, type-of-txcount, type-of-multicastMask, type-of-predicate) -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-mbarrier-arrive-nocomplete">nvvm.mbarrier.arrive.nocomplete</h2>
+<p>Operands: <code>addr,count</code></p>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.mbarrier.arrive.nocomplete&quot;</span>(%addr, %count) : (type-of-addr, type-of-count) -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-mbarrier-arrive-drop">nvvm.mbarrier.arrive_drop</h2>
+<p>Operands: <code>addr,count,multicastMask</code></p>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.mbarrier.arrive_drop&quot;</span>(%addr, %count, %multicastMask) : (type-of-addr, type-of-count, type-of-multicastMask) -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-mbarrier-arrive-drop-expect-tx">nvvm.mbarrier.arrive_drop.expect_tx</h2>
+<p>Operands: <code>addr,txcount,multicastMask</code></p>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.mbarrier.arrive_drop.expect_tx&quot;</span>(%addr, %txcount, %multicastMask) : (type-of-addr, type-of-txcount, type-of-multicastMask) -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-mbarrier-arrive-drop-nocomplete">nvvm.mbarrier.arrive_drop.nocomplete</h2>
+<p>Operands: <code>addr,count</code></p>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.mbarrier.arrive_drop.nocomplete&quot;</span>(%addr, %count) : (type-of-addr, type-of-count) -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-mbarrier-check-layout">nvvm.mbarrier.check_layout</h2>
+<p>Operands: <code>addr</code></p>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.mbarrier.check_layout&quot;</span>(%addr) : (type-of-addr) -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-mbarrier-complete-tx">nvvm.mbarrier.complete_tx</h2>
+<p>Operands: <code>addr,txcount,multicastMask</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;nvvm.mbarrier.complete_tx&quot;</span>(%addr, %txcount, %multicastMask) : (type-of-addr, type-of-txcount, type-of-multicastMask) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-mbarrier-expect-tx">nvvm.mbarrier.expect_tx</h2>
+<p>Operands: <code>addr,txcount,multicastMask</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;nvvm.mbarrier.expect_tx&quot;</span>(%addr, %txcount, %multicastMask) : (type-of-addr, type-of-txcount, type-of-multicastMask) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-mbarrier-init">nvvm.mbarrier.init</h2>
+<p>Operands: <code>addr,count,predicate</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;nvvm.mbarrier.init&quot;</span>(%addr, %count, %predicate) : (type-of-addr, type-of-count, type-of-predicate) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-mbarrier-inval">nvvm.mbarrier.inval</h2>
+<p>Operands: <code>addr</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;nvvm.mbarrier.inval&quot;</span>(%addr) : (type-of-addr) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-mbarrier-test-wait">nvvm.mbarrier.test.wait</h2>
+<p>Operands: <code>addr,stateOrPhase</code></p>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.mbarrier.test.wait&quot;</span>(%addr, %stateOrPhase) : (type-of-addr, type-of-stateOrPhase) -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-mbarrier-try-wait">nvvm.mbarrier.try_wait</h2>
+<p>Operands: <code>addr,stateOrPhase,ticks</code></p>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.mbarrier.try_wait&quot;</span>(%addr, %stateOrPhase, %ticks) : (type-of-addr, type-of-stateOrPhase, type-of-ticks) -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-mbarrier-try-wait-parity">nvvm.mbarrier.try_wait.parity</h2>
+<p>Operands: <code>addr,phase,ticks</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;nvvm.mbarrier.try_wait.parity&quot;</span>(%addr, %phase, %ticks) : (type-of-addr, type-of-phase, type-of-ticks) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-memory-barrier">nvvm.memory.barrier</h2>
+<p><code>nvvm</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;nvvm.memory.barrier&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-mma-block-scale">nvvm.mma.block_scale</h2>
+<p>Operands: <code>operandA*,operandB*,operandC*,scaleAData,byteIdA,threadIdA,scaleBData,byteIdB,threadIdB</code></p>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.mma.block_scale&quot;</span>(%operandA*, %operandB*, %operandC*, %scaleAData, %byteIdA, %threadIdA, %scaleBData, %byteIdB, %threadIdB) : (type-of-operandA*, type-of-operandB*, type-of-operandC*, type-of-scaleAData, type-of-byteIdA, type-of-threadIdA, type-of-scaleBData, type-of-byteIdB, type-of-threadIdB) -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-mma-sp-block-scale">nvvm.mma.sp.block_scale</h2>
+<p>Operands: <code>operandA*,operandB*,operandC*,sparseMetadata,sparsitySelector,scaleAData,byteIdA,threadIdA,scaleBData,byteIdB,threadIdB</code></p>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.mma.sp.block_scale&quot;</span>(%operandA*, %operandB*, %operandC*, %sparseMetadata, %sparsitySelector, %scaleAData, %byteIdA, %threadIdA, %scaleBData, %byteIdB, %threadIdB) : (type-of-operandA*, type-of-operandB*, type-of-operandC*, type-of-sparseMetadata, type-of-sparsitySelector, type-of-scaleAData, type-of-byteIdA, type-of-threadIdA, type-of-scaleBData, type-of-byteIdB, type-of-threadIdB) -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-mma-sp-sync">nvvm.mma.sp.sync</h2>
+<p>Operands: <code>operandA*,operandB*,operandC*,sparseMetadata,sparsitySelector</code></p>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.mma.sp.sync&quot;</span>(%operandA*, %operandB*, %operandC*, %sparseMetadata, %sparsitySelector) : (type-of-operandA*, type-of-operandB*, type-of-operandC*, type-of-sparseMetadata, type-of-sparsitySelector) -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-mma-sync">nvvm.mma.sync</h2>
+<p>Operands: <code>operandA*,operandB*,operandC*</code></p>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.mma.sync&quot;</span>(%operandA*, %operandB*, %operandC*) : (type-of-operandA*, type-of-operandB*, type-of-operandC*) -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-movmatrix">nvvm.movmatrix</h2>
+<p>Operands: <code>src</code></p>
+<p>Results: <code>dst</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%dst = <span class="tok-str">&quot;nvvm.movmatrix&quot;</span>(%src) : (type-of-src) -&gt; (type-of-dst)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-mulf">nvvm.mulf</h2>
+<p>Operands: <code>lhs,rhs</code></p>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.mulf&quot;</span>(%lhs, %rhs) : (type-of-lhs, type-of-rhs) -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-nanosleep">nvvm.nanosleep</h2>
+<p>Operands: <code>duration</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;nvvm.nanosleep&quot;</span>(%duration) : (type-of-duration) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-pmevent">nvvm.pmevent</h2>
+<p><code>nvvm</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;nvvm.pmevent&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-prefetch">nvvm.prefetch</h2>
+<p>Operands: <code>addr,predicate</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;nvvm.prefetch&quot;</span>(%addr, %predicate) : (type-of-addr, type-of-predicate) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-prefetch-valid-addr">nvvm.prefetch.valid_addr</h2>
+<p>Operands: <code>addr</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;nvvm.prefetch.valid_addr&quot;</span>(%addr) : (type-of-addr) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-prmt">nvvm.prmt</h2>
+<p>Operands: <code>lo,hi,selector</code></p>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.prmt&quot;</span>(%lo, %hi, %selector) : (type-of-lo, type-of-hi, type-of-selector) -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-rcp-approx-ftz-f">nvvm.rcp.approx.ftz.f</h2>
+<p>Operands: <code>arg</code></p>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.rcp.approx.ftz.f&quot;</span>(%arg) : (type-of-arg) -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-read-ptx-sreg-aggr-smem-size">nvvm.read.ptx.sreg.aggr.smem.size</h2>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.read.ptx.sreg.aggr.smem.size&quot;</span>() : () -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-read-ptx-sreg-clock">nvvm.read.ptx.sreg.clock</h2>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.read.ptx.sreg.clock&quot;</span>() : () -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-read-ptx-sreg-clock64">nvvm.read.ptx.sreg.clock64</h2>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.read.ptx.sreg.clock64&quot;</span>() : () -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-read-ptx-sreg-cluster-ctaid-x">nvvm.read.ptx.sreg.cluster.ctaid.x</h2>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.read.ptx.sreg.cluster.ctaid.x&quot;</span>() : () -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-read-ptx-sreg-cluster-ctaid-y">nvvm.read.ptx.sreg.cluster.ctaid.y</h2>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.read.ptx.sreg.cluster.ctaid.y&quot;</span>() : () -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-read-ptx-sreg-cluster-ctaid-z">nvvm.read.ptx.sreg.cluster.ctaid.z</h2>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.read.ptx.sreg.cluster.ctaid.z&quot;</span>() : () -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-read-ptx-sreg-cluster-ctarank">nvvm.read.ptx.sreg.cluster.ctarank</h2>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.read.ptx.sreg.cluster.ctarank&quot;</span>() : () -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-read-ptx-sreg-cluster-nctaid-x">nvvm.read.ptx.sreg.cluster.nctaid.x</h2>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.read.ptx.sreg.cluster.nctaid.x&quot;</span>() : () -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-read-ptx-sreg-cluster-nctaid-y">nvvm.read.ptx.sreg.cluster.nctaid.y</h2>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.read.ptx.sreg.cluster.nctaid.y&quot;</span>() : () -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-read-ptx-sreg-cluster-nctaid-z">nvvm.read.ptx.sreg.cluster.nctaid.z</h2>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.read.ptx.sreg.cluster.nctaid.z&quot;</span>() : () -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-read-ptx-sreg-cluster-nctarank">nvvm.read.ptx.sreg.cluster.nctarank</h2>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.read.ptx.sreg.cluster.nctarank&quot;</span>() : () -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-read-ptx-sreg-clusterid-x">nvvm.read.ptx.sreg.clusterid.x</h2>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.read.ptx.sreg.clusterid.x&quot;</span>() : () -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-read-ptx-sreg-clusterid-y">nvvm.read.ptx.sreg.clusterid.y</h2>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.read.ptx.sreg.clusterid.y&quot;</span>() : () -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-read-ptx-sreg-clusterid-z">nvvm.read.ptx.sreg.clusterid.z</h2>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.read.ptx.sreg.clusterid.z&quot;</span>() : () -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-read-ptx-sreg-ctaid-x">nvvm.read.ptx.sreg.ctaid.x</h2>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.read.ptx.sreg.ctaid.x&quot;</span>() : () -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-read-ptx-sreg-ctaid-y">nvvm.read.ptx.sreg.ctaid.y</h2>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.read.ptx.sreg.ctaid.y&quot;</span>() : () -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-read-ptx-sreg-ctaid-z">nvvm.read.ptx.sreg.ctaid.z</h2>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.read.ptx.sreg.ctaid.z&quot;</span>() : () -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-read-ptx-sreg-dynamic-smem-size">nvvm.read.ptx.sreg.dynamic.smem.size</h2>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.read.ptx.sreg.dynamic.smem.size&quot;</span>() : () -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-read-ptx-sreg-envreg0">nvvm.read.ptx.sreg.envreg0</h2>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.read.ptx.sreg.envreg0&quot;</span>() : () -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-read-ptx-sreg-envreg1">nvvm.read.ptx.sreg.envreg1</h2>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.read.ptx.sreg.envreg1&quot;</span>() : () -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-read-ptx-sreg-envreg10">nvvm.read.ptx.sreg.envreg10</h2>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.read.ptx.sreg.envreg10&quot;</span>() : () -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-read-ptx-sreg-envreg11">nvvm.read.ptx.sreg.envreg11</h2>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.read.ptx.sreg.envreg11&quot;</span>() : () -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-read-ptx-sreg-envreg12">nvvm.read.ptx.sreg.envreg12</h2>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.read.ptx.sreg.envreg12&quot;</span>() : () -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-read-ptx-sreg-envreg13">nvvm.read.ptx.sreg.envreg13</h2>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.read.ptx.sreg.envreg13&quot;</span>() : () -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-read-ptx-sreg-envreg14">nvvm.read.ptx.sreg.envreg14</h2>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.read.ptx.sreg.envreg14&quot;</span>() : () -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-read-ptx-sreg-envreg15">nvvm.read.ptx.sreg.envreg15</h2>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.read.ptx.sreg.envreg15&quot;</span>() : () -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-read-ptx-sreg-envreg16">nvvm.read.ptx.sreg.envreg16</h2>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.read.ptx.sreg.envreg16&quot;</span>() : () -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-read-ptx-sreg-envreg17">nvvm.read.ptx.sreg.envreg17</h2>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.read.ptx.sreg.envreg17&quot;</span>() : () -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-read-ptx-sreg-envreg18">nvvm.read.ptx.sreg.envreg18</h2>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.read.ptx.sreg.envreg18&quot;</span>() : () -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-read-ptx-sreg-envreg19">nvvm.read.ptx.sreg.envreg19</h2>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.read.ptx.sreg.envreg19&quot;</span>() : () -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-read-ptx-sreg-envreg2">nvvm.read.ptx.sreg.envreg2</h2>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.read.ptx.sreg.envreg2&quot;</span>() : () -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-read-ptx-sreg-envreg20">nvvm.read.ptx.sreg.envreg20</h2>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.read.ptx.sreg.envreg20&quot;</span>() : () -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-read-ptx-sreg-envreg21">nvvm.read.ptx.sreg.envreg21</h2>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.read.ptx.sreg.envreg21&quot;</span>() : () -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-read-ptx-sreg-envreg22">nvvm.read.ptx.sreg.envreg22</h2>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.read.ptx.sreg.envreg22&quot;</span>() : () -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-read-ptx-sreg-envreg23">nvvm.read.ptx.sreg.envreg23</h2>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.read.ptx.sreg.envreg23&quot;</span>() : () -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-read-ptx-sreg-envreg24">nvvm.read.ptx.sreg.envreg24</h2>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.read.ptx.sreg.envreg24&quot;</span>() : () -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-read-ptx-sreg-envreg25">nvvm.read.ptx.sreg.envreg25</h2>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.read.ptx.sreg.envreg25&quot;</span>() : () -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-read-ptx-sreg-envreg26">nvvm.read.ptx.sreg.envreg26</h2>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.read.ptx.sreg.envreg26&quot;</span>() : () -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-read-ptx-sreg-envreg27">nvvm.read.ptx.sreg.envreg27</h2>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.read.ptx.sreg.envreg27&quot;</span>() : () -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-read-ptx-sreg-envreg28">nvvm.read.ptx.sreg.envreg28</h2>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.read.ptx.sreg.envreg28&quot;</span>() : () -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-read-ptx-sreg-envreg29">nvvm.read.ptx.sreg.envreg29</h2>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.read.ptx.sreg.envreg29&quot;</span>() : () -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-read-ptx-sreg-envreg3">nvvm.read.ptx.sreg.envreg3</h2>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.read.ptx.sreg.envreg3&quot;</span>() : () -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-read-ptx-sreg-envreg30">nvvm.read.ptx.sreg.envreg30</h2>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.read.ptx.sreg.envreg30&quot;</span>() : () -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-read-ptx-sreg-envreg31">nvvm.read.ptx.sreg.envreg31</h2>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.read.ptx.sreg.envreg31&quot;</span>() : () -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-read-ptx-sreg-envreg4">nvvm.read.ptx.sreg.envreg4</h2>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.read.ptx.sreg.envreg4&quot;</span>() : () -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-read-ptx-sreg-envreg5">nvvm.read.ptx.sreg.envreg5</h2>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.read.ptx.sreg.envreg5&quot;</span>() : () -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-read-ptx-sreg-envreg6">nvvm.read.ptx.sreg.envreg6</h2>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.read.ptx.sreg.envreg6&quot;</span>() : () -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-read-ptx-sreg-envreg7">nvvm.read.ptx.sreg.envreg7</h2>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.read.ptx.sreg.envreg7&quot;</span>() : () -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-read-ptx-sreg-envreg8">nvvm.read.ptx.sreg.envreg8</h2>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.read.ptx.sreg.envreg8&quot;</span>() : () -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-read-ptx-sreg-envreg9">nvvm.read.ptx.sreg.envreg9</h2>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.read.ptx.sreg.envreg9&quot;</span>() : () -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-read-ptx-sreg-globaltimer">nvvm.read.ptx.sreg.globaltimer</h2>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.read.ptx.sreg.globaltimer&quot;</span>() : () -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-read-ptx-sreg-globaltimer-lo">nvvm.read.ptx.sreg.globaltimer.lo</h2>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.read.ptx.sreg.globaltimer.lo&quot;</span>() : () -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-read-ptx-sreg-gridid">nvvm.read.ptx.sreg.gridid</h2>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.read.ptx.sreg.gridid&quot;</span>() : () -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-read-ptx-sreg-laneid">nvvm.read.ptx.sreg.laneid</h2>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.read.ptx.sreg.laneid&quot;</span>() : () -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-read-ptx-sreg-lanemask-eq">nvvm.read.ptx.sreg.lanemask.eq</h2>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.read.ptx.sreg.lanemask.eq&quot;</span>() : () -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-read-ptx-sreg-lanemask-ge">nvvm.read.ptx.sreg.lanemask.ge</h2>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.read.ptx.sreg.lanemask.ge&quot;</span>() : () -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-read-ptx-sreg-lanemask-gt">nvvm.read.ptx.sreg.lanemask.gt</h2>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.read.ptx.sreg.lanemask.gt&quot;</span>() : () -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-read-ptx-sreg-lanemask-le">nvvm.read.ptx.sreg.lanemask.le</h2>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.read.ptx.sreg.lanemask.le&quot;</span>() : () -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-read-ptx-sreg-lanemask-lt">nvvm.read.ptx.sreg.lanemask.lt</h2>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.read.ptx.sreg.lanemask.lt&quot;</span>() : () -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-read-ptx-sreg-nclusterid-x">nvvm.read.ptx.sreg.nclusterid.x</h2>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.read.ptx.sreg.nclusterid.x&quot;</span>() : () -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-read-ptx-sreg-nclusterid-y">nvvm.read.ptx.sreg.nclusterid.y</h2>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.read.ptx.sreg.nclusterid.y&quot;</span>() : () -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-read-ptx-sreg-nclusterid-z">nvvm.read.ptx.sreg.nclusterid.z</h2>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.read.ptx.sreg.nclusterid.z&quot;</span>() : () -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-read-ptx-sreg-nctaid-x">nvvm.read.ptx.sreg.nctaid.x</h2>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.read.ptx.sreg.nctaid.x&quot;</span>() : () -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-read-ptx-sreg-nctaid-y">nvvm.read.ptx.sreg.nctaid.y</h2>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.read.ptx.sreg.nctaid.y&quot;</span>() : () -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-read-ptx-sreg-nctaid-z">nvvm.read.ptx.sreg.nctaid.z</h2>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.read.ptx.sreg.nctaid.z&quot;</span>() : () -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-read-ptx-sreg-nsmid">nvvm.read.ptx.sreg.nsmid</h2>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.read.ptx.sreg.nsmid&quot;</span>() : () -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-read-ptx-sreg-ntid-x">nvvm.read.ptx.sreg.ntid.x</h2>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.read.ptx.sreg.ntid.x&quot;</span>() : () -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-read-ptx-sreg-ntid-y">nvvm.read.ptx.sreg.ntid.y</h2>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.read.ptx.sreg.ntid.y&quot;</span>() : () -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-read-ptx-sreg-ntid-z">nvvm.read.ptx.sreg.ntid.z</h2>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.read.ptx.sreg.ntid.z&quot;</span>() : () -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-read-ptx-sreg-nwarpid">nvvm.read.ptx.sreg.nwarpid</h2>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.read.ptx.sreg.nwarpid&quot;</span>() : () -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-read-ptx-sreg-smid">nvvm.read.ptx.sreg.smid</h2>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.read.ptx.sreg.smid&quot;</span>() : () -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-read-ptx-sreg-tid-x">nvvm.read.ptx.sreg.tid.x</h2>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.read.ptx.sreg.tid.x&quot;</span>() : () -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-read-ptx-sreg-tid-y">nvvm.read.ptx.sreg.tid.y</h2>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.read.ptx.sreg.tid.y&quot;</span>() : () -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-read-ptx-sreg-tid-z">nvvm.read.ptx.sreg.tid.z</h2>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.read.ptx.sreg.tid.z&quot;</span>() : () -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-read-ptx-sreg-total-smem-size">nvvm.read.ptx.sreg.total.smem.size</h2>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.read.ptx.sreg.total.smem.size&quot;</span>() : () -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-read-ptx-sreg-warpid">nvvm.read.ptx.sreg.warpid</h2>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.read.ptx.sreg.warpid&quot;</span>() : () -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-read-ptx-sreg-warpsize">nvvm.read.ptx.sreg.warpsize</h2>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.read.ptx.sreg.warpsize&quot;</span>() : () -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-redux-sync">nvvm.redux.sync</h2>
+<p>Operands: <code>val,mask_and_clamp</code></p>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.redux.sync&quot;</span>(%val, %mask_and_clamp) : (type-of-val, type-of-mask_and_clamp) -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-rsqrt">nvvm.rsqrt</h2>
+<p>Operands: <code>src</code></p>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.rsqrt&quot;</span>(%src) : (type-of-src) -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-setmaxregister">nvvm.setmaxregister</h2>
+<p><code>nvvm</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;nvvm.setmaxregister&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-shfl-sync">nvvm.shfl.sync</h2>
+<p>Operands: <code>thread_mask,val,offset,mask_and_clamp</code></p>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.shfl.sync&quot;</span>(%thread_mask, %val, %offset, %mask_and_clamp) : (type-of-thread_mask, type-of-val, type-of-offset, type-of-mask_and_clamp) -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-sin">nvvm.sin</h2>
+<p>Operands: <code>src</code></p>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.sin&quot;</span>(%src) : (type-of-src) -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-sparse-compress">nvvm.sparse.compress</h2>
+<p>Operands: <code>spDesc,data</code></p>
+<p>Results: <code>metadata,compressed_data</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%metadata, %compressed_data = <span class="tok-str">&quot;nvvm.sparse.compress&quot;</span>(%spDesc, %data) : (type-of-spDesc, type-of-data) -&gt; (type-of-metadata, type-of-compressed_data)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-sparse-decompress">nvvm.sparse.decompress</h2>
+<p>Operands: <code>metadata,compressed_data</code></p>
+<p>Results: <code>data</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%data = <span class="tok-str">&quot;nvvm.sparse.decompress&quot;</span>(%metadata, %compressed_data) : (type-of-metadata, type-of-compressed_data) -&gt; (type-of-data)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-sqrt">nvvm.sqrt</h2>
+<p>Operands: <code>src</code></p>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.sqrt&quot;</span>(%src) : (type-of-src) -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-sqrt-approx">nvvm.sqrt.approx</h2>
+<p>Operands: <code>src</code></p>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.sqrt.approx&quot;</span>(%src) : (type-of-src) -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-st-bulk">nvvm.st.bulk</h2>
+<p>Operands: <code>addr,size</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;nvvm.st.bulk&quot;</span>(%addr, %size) : (type-of-addr, type-of-size) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-stmatrix">nvvm.stmatrix</h2>
+<p>Operands: <code>ptr,sources*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;nvvm.stmatrix&quot;</span>(%ptr, %sources*) : (type-of-ptr, type-of-sources*) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-store-async-global">nvvm.store.async.global</h2>
+<p>Operands: <code>addr,value</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;nvvm.store.async.global&quot;</span>(%addr, %value) : (type-of-addr, type-of-value) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-store-async-shared">nvvm.store.async.shared</h2>
+<p>Operands: <code>addr,value,mbarrier</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;nvvm.store.async.shared&quot;</span>(%addr, %value, %mbarrier) : (type-of-addr, type-of-value, type-of-mbarrier) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-subf">nvvm.subf</h2>
+<p>Operands: <code>lhs,rhs</code></p>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.subf&quot;</span>(%lhs, %rhs) : (type-of-lhs, type-of-rhs) -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-tcgen05-alloc">nvvm.tcgen05.alloc</h2>
+<p>Operands: <code>addr,nCols</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;nvvm.tcgen05.alloc&quot;</span>(%addr, %nCols) : (type-of-addr, type-of-nCols) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-tcgen05-commit">nvvm.tcgen05.commit</h2>
+<p>Operands: <code>addr,multicastMask</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;nvvm.tcgen05.commit&quot;</span>(%addr, %multicastMask) : (type-of-addr, type-of-multicastMask) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-tcgen05-cp">nvvm.tcgen05.cp</h2>
+<p>Operands: <code>taddr,smem_desc</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;nvvm.tcgen05.cp&quot;</span>(%taddr, %smem_desc) : (type-of-taddr, type-of-smem_desc) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-tcgen05-dealloc">nvvm.tcgen05.dealloc</h2>
+<p>Operands: <code>taddr,nCols</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;nvvm.tcgen05.dealloc&quot;</span>(%taddr, %nCols) : (type-of-taddr, type-of-nCols) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-tcgen05-fence">nvvm.tcgen05.fence</h2>
+<p><code>nvvm</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;nvvm.tcgen05.fence&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-tcgen05-ld">nvvm.tcgen05.ld</h2>
+<p>Operands: <code>tmemAddr,offset</code></p>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.tcgen05.ld&quot;</span>(%tmemAddr, %offset) : (type-of-tmemAddr, type-of-offset) -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-tcgen05-ld-red">nvvm.tcgen05.ld.red</h2>
+<p>Operands: <code>addr,offset</code></p>
+<p>Results: <code>data,redVal</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%data, %redVal = <span class="tok-str">&quot;nvvm.tcgen05.ld.red&quot;</span>(%addr, %offset) : (type-of-addr, type-of-offset) -&gt; (type-of-data, type-of-redVal)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-tcgen05-mma">nvvm.tcgen05.mma</h2>
+<p>Operands: <code>matrixD,matrixA,matrixB,idesc,enableInputD,scaleInputD,disableOutputLane</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;nvvm.tcgen05.mma&quot;</span>(%matrixD, %matrixA, %matrixB, %idesc, %enableInputD, %scaleInputD, %disableOutputLane) : (type-of-matrixD, type-of-matrixA, type-of-matrixB, type-of-idesc, type-of-enableInputD, type-of-scaleInputD, type-of-disableOutputLane) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-tcgen05-mma-block-scale">nvvm.tcgen05.mma.block_scale</h2>
+<p>Operands: <code>matrixD,matrixA,matrixB,idesc,enableInputD,scaleA,scaleB</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;nvvm.tcgen05.mma.block_scale&quot;</span>(%matrixD, %matrixA, %matrixB, %idesc, %enableInputD, %scaleA, %scaleB) : (type-of-matrixD, type-of-matrixA, type-of-matrixB, type-of-idesc, type-of-enableInputD, type-of-scaleA, type-of-scaleB) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-tcgen05-mma-block-scale-decompress-b">nvvm.tcgen05.mma.block_scale.decompress_b</h2>
+<p>Operands: <code>matrixD,matrixA,matrixB,idesc,enableInputD,scaleA,scaleB,decompressBMetadata</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;nvvm.tcgen05.mma.block_scale.decompress_b&quot;</span>(%matrixD, %matrixA, %matrixB, %idesc, %enableInputD, %scaleA, %scaleB, %decompressBMetadata) : (type-of-matrixD, type-of-matrixA, type-of-matrixB, type-of-idesc, type-of-enableInputD, type-of-scaleA, type-of-scaleB, type-of-decompressBMetadata) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-tcgen05-mma-decompress-b">nvvm.tcgen05.mma.decompress_b</h2>
+<p>Operands: <code>matrixD,matrixA,matrixB,idesc,enableInputD,decompressBMetadata,disableOutputLane</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;nvvm.tcgen05.mma.decompress_b&quot;</span>(%matrixD, %matrixA, %matrixB, %idesc, %enableInputD, %decompressBMetadata, %disableOutputLane) : (type-of-matrixD, type-of-matrixA, type-of-matrixB, type-of-idesc, type-of-enableInputD, type-of-decompressBMetadata, type-of-disableOutputLane) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-tcgen05-mma-sp">nvvm.tcgen05.mma.sp</h2>
+<p>Operands: <code>matrixD,matrixA,matrixB,idesc,enableInputD,sparseMetadata,scaleInputD,disableOutputLane</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;nvvm.tcgen05.mma.sp&quot;</span>(%matrixD, %matrixA, %matrixB, %idesc, %enableInputD, %sparseMetadata, %scaleInputD, %disableOutputLane) : (type-of-matrixD, type-of-matrixA, type-of-matrixB, type-of-idesc, type-of-enableInputD, type-of-sparseMetadata, type-of-scaleInputD, type-of-disableOutputLane) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-tcgen05-mma-sp-block-scale">nvvm.tcgen05.mma.sp.block_scale</h2>
+<p>Operands: <code>matrixD,matrixA,matrixB,idesc,enableInputD,sparseMetadata,scaleA,scaleB</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;nvvm.tcgen05.mma.sp.block_scale&quot;</span>(%matrixD, %matrixA, %matrixB, %idesc, %enableInputD, %sparseMetadata, %scaleA, %scaleB) : (type-of-matrixD, type-of-matrixA, type-of-matrixB, type-of-idesc, type-of-enableInputD, type-of-sparseMetadata, type-of-scaleA, type-of-scaleB) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-tcgen05-mma-ws">nvvm.tcgen05.mma.ws</h2>
+<p>Operands: <code>matrixD,matrixA,matrixB,idesc,enableInputD,zeroColMask</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;nvvm.tcgen05.mma.ws&quot;</span>(%matrixD, %matrixA, %matrixB, %idesc, %enableInputD, %zeroColMask) : (type-of-matrixD, type-of-matrixA, type-of-matrixB, type-of-idesc, type-of-enableInputD, type-of-zeroColMask) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-tcgen05-mma-ws-sp">nvvm.tcgen05.mma.ws.sp</h2>
+<p>Operands: <code>matrixD,matrixA,matrixB,idesc,enableInputD,sparseMetadata,zeroColMask</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;nvvm.tcgen05.mma.ws.sp&quot;</span>(%matrixD, %matrixA, %matrixB, %idesc, %enableInputD, %sparseMetadata, %zeroColMask) : (type-of-matrixD, type-of-matrixA, type-of-matrixB, type-of-idesc, type-of-enableInputD, type-of-sparseMetadata, type-of-zeroColMask) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-tcgen05-mma-smem-desc">nvvm.tcgen05.mma_smem_desc</h2>
+<p>Operands: <code>startAddr,leadingDimOffset,strideDimOffset,baseOffset,leadingDimMode,swizzleMode</code></p>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.tcgen05.mma_smem_desc&quot;</span>(%startAddr, %leadingDimOffset, %strideDimOffset, %baseOffset, %leadingDimMode, %swizzleMode) : (type-of-startAddr, type-of-leadingDimOffset, type-of-strideDimOffset, type-of-baseOffset, type-of-leadingDimMode, type-of-swizzleMode) -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-tcgen05-relinquish-alloc-permit">nvvm.tcgen05.relinquish_alloc_permit</h2>
+<p><code>nvvm</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;nvvm.tcgen05.relinquish_alloc_permit&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-tcgen05-shift">nvvm.tcgen05.shift</h2>
+<p>Operands: <code>taddr</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;nvvm.tcgen05.shift&quot;</span>(%taddr) : (type-of-taddr) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-tcgen05-st">nvvm.tcgen05.st</h2>
+<p>Operands: <code>tmemAddr,val,offset</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;nvvm.tcgen05.st&quot;</span>(%tmemAddr, %val, %offset) : (type-of-tmemAddr, type-of-val, type-of-offset) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-tcgen05-wait">nvvm.tcgen05.wait</h2>
+<p><code>nvvm</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;nvvm.tcgen05.wait&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-tensormap-replace">nvvm.tensormap.replace</h2>
+<p>Operands: <code>addr,new_value</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;nvvm.tensormap.replace&quot;</span>(%addr, %new_value) : (type-of-addr, type-of-new_value) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-vote-sync">nvvm.vote.sync</h2>
+<p>Operands: <code>mask,pred</code></p>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.vote.sync&quot;</span>(%mask, %pred) : (type-of-mask, type-of-pred) -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-wgmma-commit-group-sync-aligned">nvvm.wgmma.commit.group.sync.aligned</h2>
+<p><code>nvvm</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;nvvm.wgmma.commit.group.sync.aligned&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-wgmma-fence-aligned">nvvm.wgmma.fence.aligned</h2>
+<p><code>nvvm</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;nvvm.wgmma.fence.aligned&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-wgmma-mma-async">nvvm.wgmma.mma_async</h2>
+<p>Operands: <code>inouts,descriptorA,descriptorB</code></p>
+<p>Results: <code>results</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%results = <span class="tok-str">&quot;nvvm.wgmma.mma_async&quot;</span>(%inouts, %descriptorA, %descriptorB) : (type-of-inouts, type-of-descriptorA, type-of-descriptorB) -&gt; (type-of-results)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-wgmma-wait-group-sync-aligned">nvvm.wgmma.wait.group.sync.aligned</h2>
+<p><code>nvvm</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;nvvm.wgmma.wait.group.sync.aligned&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-wmma-load">nvvm.wmma.load</h2>
+<p>Operands: <code>ptr,stride</code></p>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.wmma.load&quot;</span>(%ptr, %stride) : (type-of-ptr, type-of-stride) -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-wmma-mma">nvvm.wmma.mma</h2>
+<p>Operands: <code>args*</code></p>
+<p>Results: <code>res</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%res = <span class="tok-str">&quot;nvvm.wmma.mma&quot;</span>(%args*) : (type-of-args*) -&gt; (type-of-res)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="nvvm-wmma-store">nvvm.wmma.store</h2>
+<p>Operands: <code>ptr,args*,stride</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;nvvm.wmma.store&quot;</span>(%ptr, %args*, %stride) : (type-of-ptr, type-of-args*, type-of-stride) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+
+      </article>
+      <nav class="prev-next" aria-label="Chapter pagination">
+  <a class="pager-card" href="op-nvgpu.html"><span class="pager-dir">← Previous</span><span class="pager-label">nvgpu</span></a>
+  <a class="pager-card is-next" href="op-omp.html"><span class="pager-dir">Next →</span><span class="pager-label">omp</span></a>
+</nav>
+
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    <aside class="toc" aria-label="On this page">
+  <div class="toc-title">On this page</div>
+  <ul class="toc-list">
+    <li><a class="toc-link" href="#nvvm-addf">nvvm.addf</a></li>
+    <li><a class="toc-link" href="#nvvm-bar-warp-sync">nvvm.bar.warp.sync</a></li>
+    <li><a class="toc-link" href="#nvvm-barrier">nvvm.barrier</a></li>
+    <li><a class="toc-link" href="#nvvm-barrier-arrive">nvvm.barrier.arrive</a></li>
+    <li><a class="toc-link" href="#nvvm-barrier-reduction">nvvm.barrier.reduction</a></li>
+    <li><a class="toc-link" href="#nvvm-breakpoint">nvvm.breakpoint</a></li>
+    <li><a class="toc-link" href="#nvvm-cluster-arrive">nvvm.cluster.arrive</a></li>
+    <li><a class="toc-link" href="#nvvm-cluster-arrive-relaxed">nvvm.cluster.arrive.relaxed</a></li>
+    <li><a class="toc-link" href="#nvvm-cluster-wait">nvvm.cluster.wait</a></li>
+    <li><a class="toc-link" href="#nvvm-clusterlaunchcontrol-query-cancel">nvvm.clusterlaunchcontrol.query.cancel</a></li>
+    <li><a class="toc-link" href="#nvvm-clusterlaunchcontrol-try-cancel">nvvm.clusterlaunchcontrol.try.cancel</a></li>
+    <li><a class="toc-link" href="#nvvm-convert-bf16x2-to-f4x2">nvvm.convert.bf16x2.to.f4x2</a></li>
+    <li><a class="toc-link" href="#nvvm-convert-bf16x2-to-f6x2">nvvm.convert.bf16x2.to.f6x2</a></li>
+    <li><a class="toc-link" href="#nvvm-convert-bf16x2-to-f8x2">nvvm.convert.bf16x2.to.f8x2</a></li>
+    <li><a class="toc-link" href="#nvvm-convert-bf16x2-to-s2f6x2">nvvm.convert.bf16x2.to.s2f6x2</a></li>
+    <li><a class="toc-link" href="#nvvm-convert-f16x2-to-f4x2">nvvm.convert.f16x2.to.f4x2</a></li>
+    <li><a class="toc-link" href="#nvvm-convert-f16x2-to-f6x2">nvvm.convert.f16x2.to.f6x2</a></li>
+    <li><a class="toc-link" href="#nvvm-convert-f16x2-to-f8x2">nvvm.convert.f16x2.to.f8x2</a></li>
+    <li><a class="toc-link" href="#nvvm-convert-f32x2-to-bf16x2">nvvm.convert.f32x2.to.bf16x2</a></li>
+    <li><a class="toc-link" href="#nvvm-convert-f32x2-to-f16x2">nvvm.convert.f32x2.to.f16x2</a></li>
+    <li><a class="toc-link" href="#nvvm-convert-f32x2-to-f4x2">nvvm.convert.f32x2.to.f4x2</a></li>
+    <li><a class="toc-link" href="#nvvm-convert-f32x2-to-f6x2">nvvm.convert.f32x2.to.f6x2</a></li>
+    <li><a class="toc-link" href="#nvvm-convert-f32x2-to-f8x2">nvvm.convert.f32x2.to.f8x2</a></li>
+    <li><a class="toc-link" href="#nvvm-convert-f32x2-to-s2f6x2">nvvm.convert.f32x2.to.s2f6x2</a></li>
+    <li><a class="toc-link" href="#nvvm-convert-f32x4-to-f4x4">nvvm.convert.f32x4.to.f4x4</a></li>
+    <li><a class="toc-link" href="#nvvm-convert-f32x4-to-f6x4">nvvm.convert.f32x4.to.f6x4</a></li>
+    <li><a class="toc-link" href="#nvvm-convert-f32x4-to-f8x4">nvvm.convert.f32x4.to.f8x4</a></li>
+    <li><a class="toc-link" href="#nvvm-convert-f4x2-to-bf16x2">nvvm.convert.f4x2.to.bf16x2</a></li>
+    <li><a class="toc-link" href="#nvvm-convert-f4x2-to-f16x2">nvvm.convert.f4x2.to.f16x2</a></li>
+    <li><a class="toc-link" href="#nvvm-convert-f6x2-to-bf16x2">nvvm.convert.f6x2.to.bf16x2</a></li>
+    <li><a class="toc-link" href="#nvvm-convert-f6x2-to-f16x2">nvvm.convert.f6x2.to.f16x2</a></li>
+    <li><a class="toc-link" href="#nvvm-convert-f8x2-to-bf16x2">nvvm.convert.f8x2.to.bf16x2</a></li>
+    <li><a class="toc-link" href="#nvvm-convert-f8x2-to-f16x2">nvvm.convert.f8x2.to.f16x2</a></li>
+    <li><a class="toc-link" href="#nvvm-convert-float-to-tf32">nvvm.convert.float.to.tf32</a></li>
+    <li><a class="toc-link" href="#nvvm-convert-s2f6x2-to-bf16x2">nvvm.convert.s2f6x2.to.bf16x2</a></li>
+    <li><a class="toc-link" href="#nvvm-cos">nvvm.cos</a></li>
+    <li><a class="toc-link" href="#nvvm-cp-async-bulk-commit-group">nvvm.cp.async.bulk.commit.group</a></li>
+    <li><a class="toc-link" href="#nvvm-cp-async-bulk-global-shared-cta">nvvm.cp.async.bulk.global.shared.cta</a></li>
+    <li><a class="toc-link" href="#nvvm-cp-async-bulk-prefetch">nvvm.cp.async.bulk.prefetch</a></li>
+    <li><a class="toc-link" href="#nvvm-cp-async-bulk-shared-cluster-global">nvvm.cp.async.bulk.shared.cluster.global</a></li>
+    <li><a class="toc-link" href="#nvvm-cp-async-bulk-shared-cluster-shared-cta">nvvm.cp.async.bulk.shared.cluster.shared.cta</a></li>
+    <li><a class="toc-link" href="#nvvm-cp-async-bulk-tensor-global-shared-cta">nvvm.cp.async.bulk.tensor.global.shared.cta</a></li>
+    <li><a class="toc-link" href="#nvvm-cp-async-bulk-tensor-global-shared-cta-override">nvvm.cp.async.bulk.tensor.global.shared.cta.override</a></li>
+    <li><a class="toc-link" href="#nvvm-cp-async-bulk-tensor-prefetch">nvvm.cp.async.bulk.tensor.prefetch</a></li>
+    <li><a class="toc-link" href="#nvvm-cp-async-bulk-tensor-reduce">nvvm.cp.async.bulk.tensor.reduce</a></li>
+    <li><a class="toc-link" href="#nvvm-cp-async-bulk-tensor-reduce-override">nvvm.cp.async.bulk.tensor.reduce.override</a></li>
+    <li><a class="toc-link" href="#nvvm-cp-async-bulk-tensor-shared-cluster-global">nvvm.cp.async.bulk.tensor.shared.cluster.global</a></li>
+    <li><a class="toc-link" href="#nvvm-cp-async-bulk-wait-group">nvvm.cp.async.bulk.wait_group</a></li>
+    <li><a class="toc-link" href="#nvvm-cp-async-commit-group">nvvm.cp.async.commit.group</a></li>
+    <li><a class="toc-link" href="#nvvm-cp-async-mbarrier-arrive">nvvm.cp.async.mbarrier.arrive</a></li>
+    <li><a class="toc-link" href="#nvvm-cp-async-shared-global">nvvm.cp.async.shared.global</a></li>
+    <li><a class="toc-link" href="#nvvm-cp-async-wait-group">nvvm.cp.async.wait.group</a></li>
+    <li><a class="toc-link" href="#nvvm-divf">nvvm.divf</a></li>
+    <li><a class="toc-link" href="#nvvm-dot-accumulate-2way">nvvm.dot.accumulate.2way</a></li>
+    <li><a class="toc-link" href="#nvvm-dot-accumulate-4way">nvvm.dot.accumulate.4way</a></li>
+    <li><a class="toc-link" href="#nvvm-elect-sync">nvvm.elect.sync</a></li>
+    <li><a class="toc-link" href="#nvvm-ex2">nvvm.ex2</a></li>
+    <li><a class="toc-link" href="#nvvm-exit">nvvm.exit</a></li>
+    <li><a class="toc-link" href="#nvvm-fence-mbarrier-init">nvvm.fence.mbarrier.init</a></li>
+    <li><a class="toc-link" href="#nvvm-fence-proxy">nvvm.fence.proxy</a></li>
+    <li><a class="toc-link" href="#nvvm-fence-proxy-acquire">nvvm.fence.proxy.acquire</a></li>
+    <li><a class="toc-link" href="#nvvm-fence-proxy-release">nvvm.fence.proxy.release</a></li>
+    <li><a class="toc-link" href="#nvvm-fence-proxy-sync-restrict">nvvm.fence.proxy.sync_restrict</a></li>
+    <li><a class="toc-link" href="#nvvm-fence-sc-cluster">nvvm.fence.sc.cluster</a></li>
+    <li><a class="toc-link" href="#nvvm-fence-sync-restrict">nvvm.fence.sync_restrict</a></li>
+    <li><a class="toc-link" href="#nvvm-fma">nvvm.fma</a></li>
+    <li><a class="toc-link" href="#nvvm-griddepcontrol">nvvm.griddepcontrol</a></li>
+    <li><a class="toc-link" href="#nvvm-inline-ptx">nvvm.inline_ptx</a></li>
+    <li><a class="toc-link" href="#nvvm-ldmatrix">nvvm.ldmatrix</a></li>
+    <li><a class="toc-link" href="#nvvm-log2">nvvm.log2</a></li>
+    <li><a class="toc-link" href="#nvvm-mapa">nvvm.mapa</a></li>
+    <li><a class="toc-link" href="#nvvm-match-sync">nvvm.match.sync</a></li>
+    <li><a class="toc-link" href="#nvvm-mbarrier-arrive">nvvm.mbarrier.arrive</a></li>
+    <li><a class="toc-link" href="#nvvm-mbarrier-arrive-expect-tx">nvvm.mbarrier.arrive.expect_tx</a></li>
+    <li><a class="toc-link" href="#nvvm-mbarrier-arrive-nocomplete">nvvm.mbarrier.arrive.nocomplete</a></li>
+    <li><a class="toc-link" href="#nvvm-mbarrier-arrive-drop">nvvm.mbarrier.arrive_drop</a></li>
+    <li><a class="toc-link" href="#nvvm-mbarrier-arrive-drop-expect-tx">nvvm.mbarrier.arrive_drop.expect_tx</a></li>
+    <li><a class="toc-link" href="#nvvm-mbarrier-arrive-drop-nocomplete">nvvm.mbarrier.arrive_drop.nocomplete</a></li>
+    <li><a class="toc-link" href="#nvvm-mbarrier-check-layout">nvvm.mbarrier.check_layout</a></li>
+    <li><a class="toc-link" href="#nvvm-mbarrier-complete-tx">nvvm.mbarrier.complete_tx</a></li>
+    <li><a class="toc-link" href="#nvvm-mbarrier-expect-tx">nvvm.mbarrier.expect_tx</a></li>
+    <li><a class="toc-link" href="#nvvm-mbarrier-init">nvvm.mbarrier.init</a></li>
+    <li><a class="toc-link" href="#nvvm-mbarrier-inval">nvvm.mbarrier.inval</a></li>
+    <li><a class="toc-link" href="#nvvm-mbarrier-test-wait">nvvm.mbarrier.test.wait</a></li>
+    <li><a class="toc-link" href="#nvvm-mbarrier-try-wait">nvvm.mbarrier.try_wait</a></li>
+    <li><a class="toc-link" href="#nvvm-mbarrier-try-wait-parity">nvvm.mbarrier.try_wait.parity</a></li>
+    <li><a class="toc-link" href="#nvvm-memory-barrier">nvvm.memory.barrier</a></li>
+    <li><a class="toc-link" href="#nvvm-mma-block-scale">nvvm.mma.block_scale</a></li>
+    <li><a class="toc-link" href="#nvvm-mma-sp-block-scale">nvvm.mma.sp.block_scale</a></li>
+    <li><a class="toc-link" href="#nvvm-mma-sp-sync">nvvm.mma.sp.sync</a></li>
+    <li><a class="toc-link" href="#nvvm-mma-sync">nvvm.mma.sync</a></li>
+    <li><a class="toc-link" href="#nvvm-movmatrix">nvvm.movmatrix</a></li>
+    <li><a class="toc-link" href="#nvvm-mulf">nvvm.mulf</a></li>
+    <li><a class="toc-link" href="#nvvm-nanosleep">nvvm.nanosleep</a></li>
+    <li><a class="toc-link" href="#nvvm-pmevent">nvvm.pmevent</a></li>
+    <li><a class="toc-link" href="#nvvm-prefetch">nvvm.prefetch</a></li>
+    <li><a class="toc-link" href="#nvvm-prefetch-valid-addr">nvvm.prefetch.valid_addr</a></li>
+    <li><a class="toc-link" href="#nvvm-prmt">nvvm.prmt</a></li>
+    <li><a class="toc-link" href="#nvvm-rcp-approx-ftz-f">nvvm.rcp.approx.ftz.f</a></li>
+    <li><a class="toc-link" href="#nvvm-read-ptx-sreg-aggr-smem-size">nvvm.read.ptx.sreg.aggr.smem.size</a></li>
+    <li><a class="toc-link" href="#nvvm-read-ptx-sreg-clock">nvvm.read.ptx.sreg.clock</a></li>
+    <li><a class="toc-link" href="#nvvm-read-ptx-sreg-clock64">nvvm.read.ptx.sreg.clock64</a></li>
+    <li><a class="toc-link" href="#nvvm-read-ptx-sreg-cluster-ctaid-x">nvvm.read.ptx.sreg.cluster.ctaid.x</a></li>
+    <li><a class="toc-link" href="#nvvm-read-ptx-sreg-cluster-ctaid-y">nvvm.read.ptx.sreg.cluster.ctaid.y</a></li>
+    <li><a class="toc-link" href="#nvvm-read-ptx-sreg-cluster-ctaid-z">nvvm.read.ptx.sreg.cluster.ctaid.z</a></li>
+    <li><a class="toc-link" href="#nvvm-read-ptx-sreg-cluster-ctarank">nvvm.read.ptx.sreg.cluster.ctarank</a></li>
+    <li><a class="toc-link" href="#nvvm-read-ptx-sreg-cluster-nctaid-x">nvvm.read.ptx.sreg.cluster.nctaid.x</a></li>
+    <li><a class="toc-link" href="#nvvm-read-ptx-sreg-cluster-nctaid-y">nvvm.read.ptx.sreg.cluster.nctaid.y</a></li>
+    <li><a class="toc-link" href="#nvvm-read-ptx-sreg-cluster-nctaid-z">nvvm.read.ptx.sreg.cluster.nctaid.z</a></li>
+    <li><a class="toc-link" href="#nvvm-read-ptx-sreg-cluster-nctarank">nvvm.read.ptx.sreg.cluster.nctarank</a></li>
+    <li><a class="toc-link" href="#nvvm-read-ptx-sreg-clusterid-x">nvvm.read.ptx.sreg.clusterid.x</a></li>
+    <li><a class="toc-link" href="#nvvm-read-ptx-sreg-clusterid-y">nvvm.read.ptx.sreg.clusterid.y</a></li>
+    <li><a class="toc-link" href="#nvvm-read-ptx-sreg-clusterid-z">nvvm.read.ptx.sreg.clusterid.z</a></li>
+    <li><a class="toc-link" href="#nvvm-read-ptx-sreg-ctaid-x">nvvm.read.ptx.sreg.ctaid.x</a></li>
+    <li><a class="toc-link" href="#nvvm-read-ptx-sreg-ctaid-y">nvvm.read.ptx.sreg.ctaid.y</a></li>
+    <li><a class="toc-link" href="#nvvm-read-ptx-sreg-ctaid-z">nvvm.read.ptx.sreg.ctaid.z</a></li>
+    <li><a class="toc-link" href="#nvvm-read-ptx-sreg-dynamic-smem-size">nvvm.read.ptx.sreg.dynamic.smem.size</a></li>
+    <li><a class="toc-link" href="#nvvm-read-ptx-sreg-envreg0">nvvm.read.ptx.sreg.envreg0</a></li>
+    <li><a class="toc-link" href="#nvvm-read-ptx-sreg-envreg1">nvvm.read.ptx.sreg.envreg1</a></li>
+    <li><a class="toc-link" href="#nvvm-read-ptx-sreg-envreg10">nvvm.read.ptx.sreg.envreg10</a></li>
+    <li><a class="toc-link" href="#nvvm-read-ptx-sreg-envreg11">nvvm.read.ptx.sreg.envreg11</a></li>
+    <li><a class="toc-link" href="#nvvm-read-ptx-sreg-envreg12">nvvm.read.ptx.sreg.envreg12</a></li>
+    <li><a class="toc-link" href="#nvvm-read-ptx-sreg-envreg13">nvvm.read.ptx.sreg.envreg13</a></li>
+    <li><a class="toc-link" href="#nvvm-read-ptx-sreg-envreg14">nvvm.read.ptx.sreg.envreg14</a></li>
+    <li><a class="toc-link" href="#nvvm-read-ptx-sreg-envreg15">nvvm.read.ptx.sreg.envreg15</a></li>
+    <li><a class="toc-link" href="#nvvm-read-ptx-sreg-envreg16">nvvm.read.ptx.sreg.envreg16</a></li>
+    <li><a class="toc-link" href="#nvvm-read-ptx-sreg-envreg17">nvvm.read.ptx.sreg.envreg17</a></li>
+    <li><a class="toc-link" href="#nvvm-read-ptx-sreg-envreg18">nvvm.read.ptx.sreg.envreg18</a></li>
+    <li><a class="toc-link" href="#nvvm-read-ptx-sreg-envreg19">nvvm.read.ptx.sreg.envreg19</a></li>
+    <li><a class="toc-link" href="#nvvm-read-ptx-sreg-envreg2">nvvm.read.ptx.sreg.envreg2</a></li>
+    <li><a class="toc-link" href="#nvvm-read-ptx-sreg-envreg20">nvvm.read.ptx.sreg.envreg20</a></li>
+    <li><a class="toc-link" href="#nvvm-read-ptx-sreg-envreg21">nvvm.read.ptx.sreg.envreg21</a></li>
+    <li><a class="toc-link" href="#nvvm-read-ptx-sreg-envreg22">nvvm.read.ptx.sreg.envreg22</a></li>
+    <li><a class="toc-link" href="#nvvm-read-ptx-sreg-envreg23">nvvm.read.ptx.sreg.envreg23</a></li>
+    <li><a class="toc-link" href="#nvvm-read-ptx-sreg-envreg24">nvvm.read.ptx.sreg.envreg24</a></li>
+    <li><a class="toc-link" href="#nvvm-read-ptx-sreg-envreg25">nvvm.read.ptx.sreg.envreg25</a></li>
+    <li><a class="toc-link" href="#nvvm-read-ptx-sreg-envreg26">nvvm.read.ptx.sreg.envreg26</a></li>
+    <li><a class="toc-link" href="#nvvm-read-ptx-sreg-envreg27">nvvm.read.ptx.sreg.envreg27</a></li>
+    <li><a class="toc-link" href="#nvvm-read-ptx-sreg-envreg28">nvvm.read.ptx.sreg.envreg28</a></li>
+    <li><a class="toc-link" href="#nvvm-read-ptx-sreg-envreg29">nvvm.read.ptx.sreg.envreg29</a></li>
+    <li><a class="toc-link" href="#nvvm-read-ptx-sreg-envreg3">nvvm.read.ptx.sreg.envreg3</a></li>
+    <li><a class="toc-link" href="#nvvm-read-ptx-sreg-envreg30">nvvm.read.ptx.sreg.envreg30</a></li>
+    <li><a class="toc-link" href="#nvvm-read-ptx-sreg-envreg31">nvvm.read.ptx.sreg.envreg31</a></li>
+    <li><a class="toc-link" href="#nvvm-read-ptx-sreg-envreg4">nvvm.read.ptx.sreg.envreg4</a></li>
+    <li><a class="toc-link" href="#nvvm-read-ptx-sreg-envreg5">nvvm.read.ptx.sreg.envreg5</a></li>
+    <li><a class="toc-link" href="#nvvm-read-ptx-sreg-envreg6">nvvm.read.ptx.sreg.envreg6</a></li>
+    <li><a class="toc-link" href="#nvvm-read-ptx-sreg-envreg7">nvvm.read.ptx.sreg.envreg7</a></li>
+    <li><a class="toc-link" href="#nvvm-read-ptx-sreg-envreg8">nvvm.read.ptx.sreg.envreg8</a></li>
+    <li><a class="toc-link" href="#nvvm-read-ptx-sreg-envreg9">nvvm.read.ptx.sreg.envreg9</a></li>
+    <li><a class="toc-link" href="#nvvm-read-ptx-sreg-globaltimer">nvvm.read.ptx.sreg.globaltimer</a></li>
+    <li><a class="toc-link" href="#nvvm-read-ptx-sreg-globaltimer-lo">nvvm.read.ptx.sreg.globaltimer.lo</a></li>
+    <li><a class="toc-link" href="#nvvm-read-ptx-sreg-gridid">nvvm.read.ptx.sreg.gridid</a></li>
+    <li><a class="toc-link" href="#nvvm-read-ptx-sreg-laneid">nvvm.read.ptx.sreg.laneid</a></li>
+    <li><a class="toc-link" href="#nvvm-read-ptx-sreg-lanemask-eq">nvvm.read.ptx.sreg.lanemask.eq</a></li>
+    <li><a class="toc-link" href="#nvvm-read-ptx-sreg-lanemask-ge">nvvm.read.ptx.sreg.lanemask.ge</a></li>
+    <li><a class="toc-link" href="#nvvm-read-ptx-sreg-lanemask-gt">nvvm.read.ptx.sreg.lanemask.gt</a></li>
+    <li><a class="toc-link" href="#nvvm-read-ptx-sreg-lanemask-le">nvvm.read.ptx.sreg.lanemask.le</a></li>
+    <li><a class="toc-link" href="#nvvm-read-ptx-sreg-lanemask-lt">nvvm.read.ptx.sreg.lanemask.lt</a></li>
+    <li><a class="toc-link" href="#nvvm-read-ptx-sreg-nclusterid-x">nvvm.read.ptx.sreg.nclusterid.x</a></li>
+    <li><a class="toc-link" href="#nvvm-read-ptx-sreg-nclusterid-y">nvvm.read.ptx.sreg.nclusterid.y</a></li>
+    <li><a class="toc-link" href="#nvvm-read-ptx-sreg-nclusterid-z">nvvm.read.ptx.sreg.nclusterid.z</a></li>
+    <li><a class="toc-link" href="#nvvm-read-ptx-sreg-nctaid-x">nvvm.read.ptx.sreg.nctaid.x</a></li>
+    <li><a class="toc-link" href="#nvvm-read-ptx-sreg-nctaid-y">nvvm.read.ptx.sreg.nctaid.y</a></li>
+    <li><a class="toc-link" href="#nvvm-read-ptx-sreg-nctaid-z">nvvm.read.ptx.sreg.nctaid.z</a></li>
+    <li><a class="toc-link" href="#nvvm-read-ptx-sreg-nsmid">nvvm.read.ptx.sreg.nsmid</a></li>
+    <li><a class="toc-link" href="#nvvm-read-ptx-sreg-ntid-x">nvvm.read.ptx.sreg.ntid.x</a></li>
+    <li><a class="toc-link" href="#nvvm-read-ptx-sreg-ntid-y">nvvm.read.ptx.sreg.ntid.y</a></li>
+    <li><a class="toc-link" href="#nvvm-read-ptx-sreg-ntid-z">nvvm.read.ptx.sreg.ntid.z</a></li>
+    <li><a class="toc-link" href="#nvvm-read-ptx-sreg-nwarpid">nvvm.read.ptx.sreg.nwarpid</a></li>
+    <li><a class="toc-link" href="#nvvm-read-ptx-sreg-smid">nvvm.read.ptx.sreg.smid</a></li>
+    <li><a class="toc-link" href="#nvvm-read-ptx-sreg-tid-x">nvvm.read.ptx.sreg.tid.x</a></li>
+    <li><a class="toc-link" href="#nvvm-read-ptx-sreg-tid-y">nvvm.read.ptx.sreg.tid.y</a></li>
+    <li><a class="toc-link" href="#nvvm-read-ptx-sreg-tid-z">nvvm.read.ptx.sreg.tid.z</a></li>
+    <li><a class="toc-link" href="#nvvm-read-ptx-sreg-total-smem-size">nvvm.read.ptx.sreg.total.smem.size</a></li>
+    <li><a class="toc-link" href="#nvvm-read-ptx-sreg-warpid">nvvm.read.ptx.sreg.warpid</a></li>
+    <li><a class="toc-link" href="#nvvm-read-ptx-sreg-warpsize">nvvm.read.ptx.sreg.warpsize</a></li>
+    <li><a class="toc-link" href="#nvvm-redux-sync">nvvm.redux.sync</a></li>
+    <li><a class="toc-link" href="#nvvm-rsqrt">nvvm.rsqrt</a></li>
+    <li><a class="toc-link" href="#nvvm-setmaxregister">nvvm.setmaxregister</a></li>
+    <li><a class="toc-link" href="#nvvm-shfl-sync">nvvm.shfl.sync</a></li>
+    <li><a class="toc-link" href="#nvvm-sin">nvvm.sin</a></li>
+    <li><a class="toc-link" href="#nvvm-sparse-compress">nvvm.sparse.compress</a></li>
+    <li><a class="toc-link" href="#nvvm-sparse-decompress">nvvm.sparse.decompress</a></li>
+    <li><a class="toc-link" href="#nvvm-sqrt">nvvm.sqrt</a></li>
+    <li><a class="toc-link" href="#nvvm-sqrt-approx">nvvm.sqrt.approx</a></li>
+    <li><a class="toc-link" href="#nvvm-st-bulk">nvvm.st.bulk</a></li>
+    <li><a class="toc-link" href="#nvvm-stmatrix">nvvm.stmatrix</a></li>
+    <li><a class="toc-link" href="#nvvm-store-async-global">nvvm.store.async.global</a></li>
+    <li><a class="toc-link" href="#nvvm-store-async-shared">nvvm.store.async.shared</a></li>
+    <li><a class="toc-link" href="#nvvm-subf">nvvm.subf</a></li>
+    <li><a class="toc-link" href="#nvvm-tcgen05-alloc">nvvm.tcgen05.alloc</a></li>
+    <li><a class="toc-link" href="#nvvm-tcgen05-commit">nvvm.tcgen05.commit</a></li>
+    <li><a class="toc-link" href="#nvvm-tcgen05-cp">nvvm.tcgen05.cp</a></li>
+    <li><a class="toc-link" href="#nvvm-tcgen05-dealloc">nvvm.tcgen05.dealloc</a></li>
+    <li><a class="toc-link" href="#nvvm-tcgen05-fence">nvvm.tcgen05.fence</a></li>
+    <li><a class="toc-link" href="#nvvm-tcgen05-ld">nvvm.tcgen05.ld</a></li>
+    <li><a class="toc-link" href="#nvvm-tcgen05-ld-red">nvvm.tcgen05.ld.red</a></li>
+    <li><a class="toc-link" href="#nvvm-tcgen05-mma">nvvm.tcgen05.mma</a></li>
+    <li><a class="toc-link" href="#nvvm-tcgen05-mma-block-scale">nvvm.tcgen05.mma.block_scale</a></li>
+    <li><a class="toc-link" href="#nvvm-tcgen05-mma-block-scale-decompress-b">nvvm.tcgen05.mma.block_scale.decompress_b</a></li>
+    <li><a class="toc-link" href="#nvvm-tcgen05-mma-decompress-b">nvvm.tcgen05.mma.decompress_b</a></li>
+    <li><a class="toc-link" href="#nvvm-tcgen05-mma-sp">nvvm.tcgen05.mma.sp</a></li>
+    <li><a class="toc-link" href="#nvvm-tcgen05-mma-sp-block-scale">nvvm.tcgen05.mma.sp.block_scale</a></li>
+    <li><a class="toc-link" href="#nvvm-tcgen05-mma-ws">nvvm.tcgen05.mma.ws</a></li>
+    <li><a class="toc-link" href="#nvvm-tcgen05-mma-ws-sp">nvvm.tcgen05.mma.ws.sp</a></li>
+    <li><a class="toc-link" href="#nvvm-tcgen05-mma-smem-desc">nvvm.tcgen05.mma_smem_desc</a></li>
+    <li><a class="toc-link" href="#nvvm-tcgen05-relinquish-alloc-permit">nvvm.tcgen05.relinquish_alloc_permit</a></li>
+    <li><a class="toc-link" href="#nvvm-tcgen05-shift">nvvm.tcgen05.shift</a></li>
+    <li><a class="toc-link" href="#nvvm-tcgen05-st">nvvm.tcgen05.st</a></li>
+    <li><a class="toc-link" href="#nvvm-tcgen05-wait">nvvm.tcgen05.wait</a></li>
+    <li><a class="toc-link" href="#nvvm-tensormap-replace">nvvm.tensormap.replace</a></li>
+    <li><a class="toc-link" href="#nvvm-vote-sync">nvvm.vote.sync</a></li>
+    <li><a class="toc-link" href="#nvvm-wgmma-commit-group-sync-aligned">nvvm.wgmma.commit.group.sync.aligned</a></li>
+    <li><a class="toc-link" href="#nvvm-wgmma-fence-aligned">nvvm.wgmma.fence.aligned</a></li>
+    <li><a class="toc-link" href="#nvvm-wgmma-mma-async">nvvm.wgmma.mma_async</a></li>
+    <li><a class="toc-link" href="#nvvm-wgmma-wait-group-sync-aligned">nvvm.wgmma.wait.group.sync.aligned</a></li>
+    <li><a class="toc-link" href="#nvvm-wmma-load">nvvm.wmma.load</a></li>
+    <li><a class="toc-link" href="#nvvm-wmma-mma">nvvm.wmma.mma</a></li>
+    <li><a class="toc-link" href="#nvvm-wmma-store">nvvm.wmma.store</a></li>
+  </ul>
+</aside>
+
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>
