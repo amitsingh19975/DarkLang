@@ -1,0 +1,413 @@
+//! GMP-style Schönhage–Strassen FFT/NTT multiplication ($O(n \log n \log\log n)$)
+//! in the Fermat ring $\mathbb{Z}/(2^N + 1)\mathbb{Z}$ (`mpn_mul_fft`).
+//!
+//! Because $\omega = 2^{2N/K}$ is a primitive $K$-th root of unity modulo $2^N + 1$, every
+//! butterfly multiplication by $\omega^j$ is a **pure cyclic bit-shift** (zero multiplications
+//! and zero divisions in the forward and inverse transforms), and every operation works natively
+//! in `$Word` limbs (`u64` on 64-bit CPUs, `u32` on GPUs / 32-bit targets).
+//!
+//! 100% freestanding: uses a caller-provided `Ptr(Word)` scratch buffer with zero heap allocation.
+
+use std.core.base
+use std.core.bigint.limbs.{ addLimbs, copyLimbs, lshrLimbs, shlLimbs, subLimbs, zeroLimbs }
+use std.core.bigint.mul.{ karatsubaScratchLen, mulKaratsuba }
+use std.core.mem.{ sizeOf }
+use std.core.ptr.{ Ptr }
+use std.core.range
+use.syntax std.core.syntax
+
+// =====================================================================================================================
+// MARK: Fermat ring Z / (2^N + 1) Z arithmetic (each element is `n + 1` limbs, `N = n * W`)
+// =====================================================================================================================
+
+/// Normalizes `x[0..n+1]` modulo `2^(n*W) + 1` into canonical `[0, 2^(n*W)]`
+/// (so either `x[n] == 0`, or `x[n] == 1 && x[0..n] == 0`).
+@inline
+@unsafe
+fermatNorm :: fn(x: Ptr($Word), n: usize) {
+    top := x.add(n).read()
+    if top == 0 { return }
+    // Subtract `top` from `x[0..n]` because `top * 2^N == -top (mod 2^N + 1)`.
+    x.add(n).write(0)
+    p0 := x.read().borrowingSub(top, false)
+    x.write(p0.0)
+    bw := p0.1
+    idx := 1usize
+    while bw && idx < n {
+        pi := x.add(idx).read().borrowingSub(0, true)
+        x.add(idx).write(pi.0)
+        bw = pi.1
+        idx += 1usize
+    }
+    if bw {
+        // Underflowed below 0 -> add `2^N + 1` (i.e. add 1 to `x[0..n]`; carry out means `x == 2^N`).
+        c := true
+        k := 0usize
+        while c && k < n {
+            pk := x.add(k).read().carryingAdd(0, true)
+            x.add(k).write(pk.0)
+            c = pk.1
+            k += 1usize
+        }
+        if c {
+            x.add(n).write(1)
+        }
+    }
+}
+
+/// Negation in `Z / (2^N + 1) Z`: `dst = -a mod (2^N + 1)` (safe when `dst == a`).
+@inline
+@unsafe
+fermatNeg :: fn(dst: Ptr($Word), a: Ptr(Word), n: usize) {
+    // Check if `a == 0`
+    isZero := a.add(n).read() == 0
+    if isZero {
+        for i in 0usize..n {
+            if a.add(i).read() != 0 {
+                isZero = false
+                break
+            }
+        }
+    }
+    if isZero {
+        zeroLimbs(dst, n + 1usize)
+        return
+    }
+    if a.add(n).read() == 1 {
+        // -2^N == 1 (mod 2^N + 1)
+        zeroLimbs(dst, n + 1usize)
+        dst.write(1)
+        return
+    }
+    // 2^N + 1 - a = (~a) + 2
+    carry: Word = 2
+    for i in 0usize..n {
+        inv: Word = ~a.add(i).read()
+        p := inv.carryingAdd(carry, false)
+        dst.add(i).write(p.0)
+        carry = if p.1 { 1 } else { 0 }
+    }
+    dst.add(n).write(carry)
+    fermatNorm(dst, n)
+}
+
+/// Addition in `Z / (2^N + 1) Z`: `dst = (a + b) mod (2^N + 1)` (safe when `dst == a` or `dst == b`).
+@inline
+@unsafe
+fermatAdd :: fn(dst: Ptr($Word), a: Ptr(Word), b: Ptr(Word), n: usize) {
+    c := addLimbs(dst, a, b, n)
+    top := a.add(n).read() +% b.add(n).read() +% (if c { 1 } else { 0 })
+    dst.add(n).write(top)
+    fermatNorm(dst, n)
+}
+
+/// Subtraction in `Z / (2^N + 1) Z`: `dst = (a - b) mod (2^N + 1)` (safe when `dst == a` or `dst == b`).
+@inline
+@unsafe
+fermatSub :: fn(dst: Ptr($Word), a: Ptr(Word), b: Ptr(Word), n: usize) {
+    bw := subLimbs(dst, a, b, n)
+    topA := a.add(n).read()
+    topB := b.add(n).read() +% (if bw { 1 } else { 0 })
+    if topA >= topB {
+        dst.add(n).write(topA - topB)
+        fermatNorm(dst, n)
+    } else {
+        // `dst - diff * 2^N == dst + diff (mod 2^N + 1)` where `diff = topB - topA` in `{1, 2}`
+        diff := topB - topA
+        p0 := dst.read().carryingAdd(diff, false)
+        dst.write(p0.0)
+        c := p0.1
+        idx := 1usize
+        while c && idx < n {
+            pi := dst.add(idx).read().carryingAdd(0, true)
+            dst.add(idx).write(pi.0)
+            c = pi.1
+            idx += 1usize
+        }
+        dst.add(n).write(if c { 1 } else { 0 })
+        fermatNorm(dst, n)
+    }
+}
+
+/// Multiplication by a power of 2 in `Z / (2^N + 1) Z`: `dst = a * 2^shift mod (2^N + 1)`.
+/// `tmp` must have capacity at least `2 * (n + 1)` words. Safe when `dst == a`.
+@inline
+@unsafe
+fermatMulPow2 :: fn(dst: Ptr($Word), a: Ptr(Word), shift: usize, n: usize, tmp: Ptr(Word)) {
+    wBits :: sizeOf(Word) * 8usize
+    bigN := n * wBits
+    s := shift % (2usize * bigN)
+    if s == 0usize {
+        copyLimbs(dst, a, n + 1usize)
+        return
+    }
+    negate := false
+    if s >= bigN {
+        negate = true
+        s -= bigN
+    }
+    if s == 0usize {
+        fermatNeg(dst, a, n)
+        return
+    }
+
+    // Split `a * 2^s` into:
+    //   lo = (a << s) mod 2^N  (in `loBuf[0..n+1]`, top limb = 0)
+    //   hi = a >> (N - s)      (in `hiBuf[0..n+1]`)
+    // Result = (lo - hi) mod (2^N + 1)
+    loBuf := tmp
+    hiBuf := tmp.add(n + 1usize)
+
+    shlLimbs(loBuf, a, s, n)
+    loBuf.add(n).write(0)
+
+    lshrLimbs(hiBuf, a, bigN - s, n + 1usize)
+    fermatNorm(hiBuf, n)
+
+    fermatSub(dst, loBuf, hiBuf, n)
+    if negate {
+        fermatNeg(dst, dst, n)
+    }
+}
+
+/// Multiplication in `Z / (2^N + 1) Z`: `dst = (a * b) mod (2^N + 1)`.
+/// `tmp` must have capacity at least `2 * n + karatsubaScratchLen(n)` words.
+@inline
+@unsafe
+fermatMul :: fn(dst: Ptr($Word), a: Ptr(Word), b: Ptr(Word), n: usize, tmp: Ptr(Word)) {
+    if a.add(n).read() == 1 {
+        fermatNeg(dst, b, n)
+        return
+    }
+    if b.add(n).read() == 1 {
+        fermatNeg(dst, a, n)
+        return
+    }
+    prod := tmp
+    kScratch := tmp.add(2usize * n)
+    mulKaratsuba(prod, a, b, n, kScratch, 16usize)
+
+    // Reduce `prod[0..2n] = lo + hi * 2^N == lo - hi (mod 2^N + 1)`
+    bw := subLimbs(dst, prod, prod.add(n), n)
+    if bw {
+        // Add `2^N + 1` -> add 1 to `dst[0..n]`
+        c := true
+        idx := 0usize
+        while c && idx < n {
+            pi := dst.add(idx).read().carryingAdd(0, true)
+            dst.add(idx).write(pi.0)
+            c = pi.1
+            idx += 1usize
+        }
+        dst.add(n).write(if c { 1 } else { 0 })
+    } else {
+        dst.add(n).write(0)
+    }
+    fermatNorm(dst, n)
+}
+
+// =====================================================================================================================
+// MARK: Radix-2 Cooley-Tukey FFT in Z / (2^N + 1) Z (zero multiplies in butterflies!)
+// =====================================================================================================================
+
+/// In-place radix-2 FFT / IFFT over `K` elements of `Z / (2^(n*W) + 1) Z` (stride `n + 1` words).
+/// `tmp` must have capacity at least `3 * (n + 1)` words.
+@unsafe
+fermatFft :: fn(buf: Ptr($Word), kLen: usize, n: usize, invert: bool, tmp: Ptr(Word)) {
+    stride := n + 1usize
+    wBits :: sizeOf(Word) * 8usize
+    bigN := n * wBits
+
+    // Bit-reversal permutation
+    j := 0usize
+    for i in 1usize..kLen {
+        bit := kLen >> 1usize
+        while (j & bit) != 0usize {
+            j = j ^ bit
+            bit = bit >> 1usize
+        }
+        j = j ^ bit
+        if i < j {
+            pi := buf.add(i * stride)
+            pj := buf.add(j * stride)
+            copyLimbs(tmp, pi, stride)
+            copyLimbs(pi, pj, stride)
+            copyLimbs(pj, tmp, stride)
+        }
+    }
+
+    uTmp := tmp
+    vTmp := tmp.add(stride)
+    shiftTmp := tmp.add(2usize * stride) // needs 2 * stride? We'll pass 4*stride from caller!
+
+    // Stage 1 (step = 2, half = 1): twiddle = 1 -> pure add/sub, no shift!
+    if kLen >= 2usize {
+        base := 0usize
+        while base < kLen {
+            pu := buf.add(base * stride)
+            pv := buf.add((base + 1usize) * stride)
+            copyLimbs(uTmp, pu, stride)
+            fermatAdd(pu, uTmp, pv, n)
+            fermatSub(pv, uTmp, pv, n)
+            base += 2usize
+        }
+    }
+
+    // Remaining butterfly stages (step = 4, 8, ..., kLen)
+    step := 4usize
+    while step <= kLen {
+        half := step >> 1usize
+        // Primitive `step`-th root of unity is `2^(2*N / step)`
+        stepShift := (2usize * bigN) / step
+        base := 0usize
+        while base < kLen {
+            // k = 0: twiddle = 1 -> pure add/sub
+            pu0 := buf.add(base * stride)
+            pv0 := buf.add((base + half) * stride)
+            copyLimbs(uTmp, pu0, stride)
+            fermatAdd(pu0, uTmp, pv0, n)
+            fermatSub(pv0, uTmp, pv0, n)
+
+            for k in 1usize..half {
+                pu := buf.add((base + k) * stride)
+                pv := buf.add((base + k + half) * stride)
+                expShift := if invert { 2usize * bigN - k * stepShift } else { k * stepShift }
+                fermatMulPow2(vTmp, pv, expShift, n, shiftTmp)
+                copyLimbs(uTmp, pu, stride)
+                fermatAdd(pu, uTmp, vTmp, n)
+                fermatSub(pv, uTmp, vTmp, n)
+            }
+            base += step
+        }
+        step = step << 1usize
+    }
+
+    // Inverse scaling: divide by `K = 2^logK` -> multiply by `2^(2*N - logK) mod (2^N + 1)`
+    if invert {
+        logK := kLen.trailingZeros()
+        invShift := 2usize * bigN - logK
+        for i in 0usize..kLen {
+            pi := buf.add(i * stride)
+            fermatMulPow2(pi, pi, invShift, n, shiftTmp)
+        }
+    }
+}
+
+// =====================================================================================================================
+// MARK: Public GMP-style Schönhage-Strassen multiplier (`mulNtt`)
+// =====================================================================================================================
+
+/// Chooses `(K, chunkWords, nLimbs)` for Schönhage–Strassen multiplication of `aLen` × `bLen` limbs.
+/// - `K` is a power of two (`>= 8`)
+/// - `chunkWords` is the number of `Word` limbs per input coefficient (`K/2 * chunkWords >= max(aLen, bLen)`)
+/// - `nLimbs` is the Fermat ring limb count (`N = nLimbs * W >= 2 * chunkWords * W + log2(K)` and `2*N` divisible by `K`).
+@inline
+fftParams :: fn(aLen: usize, bLen: usize, $Word: type = u64) -> (usize, usize, usize) {
+    wBits :: sizeOf(Word) * 8usize
+    maxLen := if aLen > bLen { aLen } else { bLen }
+
+    // Choose K = 2^k (~ 2 * sqrt(maxLen), at least 8)
+    k := 8usize
+    while (k * k) < (4usize * maxLen) {
+        k = k << 1usize
+    }
+    halfK := k >> 1usize
+    chunkWords := (maxLen + halfK - 1usize) / halfK
+    if chunkWords == 0usize { chunkWords = 1usize }
+
+    logK := k.trailingZeros()
+    minBits := 2usize * chunkWords * wBits + logK
+    // N must be a multiple of both `wBits` and `halfK` so `2*N` is divisible by `K` and `N / wBits` is exact.
+    alignBits := if halfK > wBits { halfK } else { wBits }
+    bigN := ((minBits + alignBits - 1usize) / alignBits) * alignBits
+    nLimbs := bigN / wBits
+    return (k, chunkWords, nLimbs)
+}
+
+/// Scratch words (`Word`) required by [`mulNtt`] for `aLen` × `bLen` limbs.
+@inline
+nttScratchLen :: fn(aLen: usize, bLen: usize, $Word: type = u64) -> usize {
+    p := fftParams(aLen, bLen, Word = Word)
+    k := p.0
+    n := p.2
+    stride := n + 1usize
+    fftTmp := 4usize * stride
+    mulTmp := 2usize * n + karatsubaScratchLen(n)
+    work := if fftTmp > mulTmp { fftTmp } else { mulTmp }
+    return 2usize * k * stride + work
+}
+
+/// Full-width GMP-style Schönhage–Strassen FFT/NTT multiplication:
+/// `dst[0..(aLen + bLen)] = a[0..aLen] * b[0..bLen]`.
+///
+/// Works natively for both `u64` and `u32` limbs. `scratch` must point to at least
+/// [`nttScratchLen`]`(aLen, bLen, Word)` words of `Word`.
+@unsafe
+mulNtt :: fn(
+    dst: Ptr($Word),
+    a: Ptr(Word),
+    aLen: usize,
+    b: Ptr(Word),
+    bLen: usize,
+    scratch: Ptr(Word),
+) {
+    p := fftParams(aLen, bLen, Word = Word)
+    k := p.0
+    chunkWords := p.1
+    n := p.2
+    stride := n + 1usize
+
+    fa := scratch
+    fb := scratch.add(k * stride)
+    work := fb.add(k * stride)
+
+    // Unpack `a` into `K` Fermat-ring coefficients (first `K/2` hold `chunkWords` limbs each; rest 0)
+    zeroLimbs(fa, k * stride)
+    for i in 0usize..(k >> 1usize) {
+        srcOff := i * chunkWords
+        if srcOff >= aLen { break }
+        avail := aLen - srcOff
+        take := if avail < chunkWords { avail } else { chunkWords }
+        copyLimbs(fa.add(i * stride), a.add(srcOff), take)
+    }
+
+    // Unpack `b` into `K` Fermat-ring coefficients
+    zeroLimbs(fb, k * stride)
+    for i in 0usize..(k >> 1usize) {
+        srcOff := i * chunkWords
+        if srcOff >= bLen { break }
+        avail := bLen - srcOff
+        take := if avail < chunkWords { avail } else { chunkWords }
+        copyLimbs(fb.add(i * stride), b.add(srcOff), take)
+    }
+
+    // Forward FFT -> pointwise Fermat-ring multiply -> inverse FFT
+    fermatFft(fa, k, n, false, work)
+    fermatFft(fb, k, n, false, work)
+    for i in 0usize..k {
+        pa := fa.add(i * stride)
+        pb := fb.add(i * stride)
+        fermatMul(pa, pa, pb, n, work)
+    }
+    fermatFft(fa, k, n, true, work)
+
+    // Recompose: dst = sum_{i=0..K-1} fa[i] * 2^(i * chunkWords * W)
+    outLen := aLen + bLen
+    zeroLimbs(dst, outLen)
+    for i in 0usize..k {
+        off := i * chunkWords
+        if off >= outLen { break }
+        avail := outLen - off
+        addN := if n < avail { n } else { avail }
+        c := addLimbs(dst.add(off), dst.add(off), fa.add(i * stride), addN)
+        if c {
+            idx := off + addN
+            while idx < outLen {
+                pi := dst.add(idx).read().carryingAdd(0, true)
+                dst.add(idx).write(pi.0)
+                if !pi.1 { break }
+                idx += 1usize
+            }
+        }
+    }
+}

@@ -1,0 +1,442 @@
+//! Core limb primitives and target heuristics for [`std.core.bigint`].
+//!
+//! All kernels use `$$len: usize` (baked when known at compile time, dynamic at runtime),
+//! `$$bits: usize = 0` (for non-word-multiple masking), `Simd(Word)` for bitwise ops,
+//! and `std.core.int`'s portable carrying/widening primitives.
+
+use std.core.base
+use std.core.compiler.{ info }
+use std.core.mem.{ sizeOf }
+use std.core.ptr.{ Ptr }
+use std.core.range
+use std.core.simd.{ Simd, simdMinLanes, vscale }
+use.syntax std.core.syntax
+
+// =====================================================================================================================
+// MARK: Target heuristics & algorithm cutoffs
+// =====================================================================================================================
+
+/// Default limb word type for the current target: `u32` on GPUs and 32-bit targets, `u64` on 64-bit CPUs.
+@inline(.always)
+defaultLimbType :: fn() -> type {
+    #if info().target.isGpu() || info().target.pointerWidth < 64u16 {
+        return u32
+    } else {
+        return u64
+    }
+}
+
+/// Bit width of [`defaultLimbType`] on the current target (`32` on GPU/32-bit, `64` on 64-bit CPU).
+@inline(.always)
+defaultLimbBits :: fn() -> usize {
+    #if info().target.isGpu() || info().target.pointerWidth < 64u16 {
+        return 32usize
+    } else {
+        return 64usize
+    }
+}
+
+/// Number of `Word` limbs required to hold `Bits` bits.
+@inline(.always)
+limbsForBits :: fn($Bits: usize, $Word: type = u64) -> usize =
+    (Bits + sizeOf(Word) * 8usize - 1usize) / (sizeOf(Word) * 8usize)
+
+/// Limb-count threshold where full multiplication switches from schoolbook to Karatsuba.
+@inline(.always)
+karatsubaCutoff :: fn() -> usize {
+    #if info().target.isGpu() {
+        return 16usize
+    } else {
+        return 32usize
+    }
+}
+
+/// Limb-count threshold reserved for Toom-Cook 3-way multiplication.
+@inline(.always)
+toom3Cutoff :: fn() -> usize {
+    #if info().target.isGpu() {
+        return 96usize
+    } else {
+        return 160usize
+    }
+}
+
+/// Limb-count threshold reserved for NTT / Schonhage-Strassen multiplication.
+@inline(.always)
+nttCutoff :: fn() -> usize = 1024usize
+
+// =====================================================================================================================
+// MARK: Low-level helpers (zero, copy, top-limb mask, comparison)
+// =====================================================================================================================
+
+/// Sets `dst[0..len]` to zero.
+@inline(.always)
+@unsafe
+zeroLimbs :: fn(dst: Ptr($Word), $$len: usize) {
+    for i in 0usize..len {
+        dst.add(i).write(0)
+    }
+}
+
+/// Copies `src[0..len]` into `dst[0..len]` (low-to-high; safe when `dst <= src` or non-overlapping).
+@inline(.always)
+@unsafe
+copyLimbs :: fn(dst: Ptr($Word), src: Ptr(Word), $$len: usize) {
+    for i in 0usize..len {
+        dst.add(i).write(src.add(i).read())
+    }
+}
+
+/// Masks unused high bits in the top limb when `bits` is not a multiple of `sizeOf(Word) * 8`.
+/// Emits zero instructions when `bits` is known at compile time to be `0` or a multiple of word size.
+@inline(.always)
+@unsafe
+maskTopLimb :: fn(dst: Ptr($Word), $$len: usize, $$bits: usize = 0) {
+    #if #known(bits) {
+        #if bits != 0 && (bits % (sizeOf(Word) * 8usize)) != 0 {
+            one :: (1).to(Word)
+            remBits :: (bits % (sizeOf(Word) * 8usize)).to(Word)
+            topMask :: (one << remBits) - 1
+            dst.add(len - 1usize).write(dst.add(len - 1usize).read() & topMask)
+        }
+    } else {
+        rem := bits % (sizeOf(Word) * 8usize)
+        if bits != 0usize && rem != 0usize {
+            one :: (1).to(Word)
+            topMask: Word = (one << rem.to(Word)) -% 1
+            dst.add(len - 1usize).write(dst.add(len - 1usize).read() & topMask)
+        }
+    }
+}
+
+/// Compares unsigned little-endian integers `a[0..len]` and `b[0..len]`.
+/// Returns `-1i8` if `a < b`, `0i8` if `a == b`, `1i8` if `a > b`.
+@inline
+@unsafe
+cmpLimbs :: fn(a: Ptr($Word), b: Ptr(Word), $$len: usize) -> i8 {
+    for i in 0usize..len:-1 {
+        av := a.add(i).read()
+        bv := b.add(i).read()
+        if av < bv { return -1i8 }
+        if av > bv { return 1i8 }
+    }
+    return 0i8
+}
+
+/// Returns the number of significant limbs in `a[0..len]` (0 if all limbs are zero).
+@inline
+@unsafe
+significantLimbs :: fn(a: Ptr($Word), $$len: usize) -> usize {
+    for i in 0usize..len:-1 {
+        if a.add(i).read() != 0 {
+            return i + 1usize
+        }
+    }
+    return 0usize
+}
+
+// =====================================================================================================================
+// MARK: Addition, subtraction, negation
+// =====================================================================================================================
+
+/// Unsigned addition `dst[0..len] = a[0..len] + b[0..len]`, returning carry-out (`bool`).
+@inline
+@unsafe
+addLimbs :: fn(
+    dst: Ptr($Word),
+    a: Ptr(Word),
+    b: Ptr(Word),
+    $$len: usize,
+    $$bits: usize = 0,
+) -> bool {
+    carry := false
+    #if #known(len) && len == 2 {
+        p0 := a.read().carryingAdd(b.read(), false)
+        p1 := a.add(1usize).read().carryingAdd(b.add(1usize).read(), p0.1)
+        dst.write(p0.0)
+        dst.add(1usize).write(p1.0)
+        carry = p1.1
+    } else #if #known(len) && len == 4 {
+        p0 := a.read().carryingAdd(b.read(), false)
+        p1 := a.add(1usize).read().carryingAdd(b.add(1usize).read(), p0.1)
+        p2 := a.add(2usize).read().carryingAdd(b.add(2usize).read(), p1.1)
+        p3 := a.add(3usize).read().carryingAdd(b.add(3usize).read(), p2.1)
+        dst.write(p0.0)
+        dst.add(1usize).write(p1.0)
+        dst.add(2usize).write(p2.0)
+        dst.add(3usize).write(p3.0)
+        carry = p3.1
+    } else {
+        for i in 0usize..len {
+            p := a.add(i).read().carryingAdd(b.add(i).read(), carry)
+            dst.add(i).write(p.0)
+            carry = p.1
+        }
+    }
+    maskTopLimb(dst, len, bits)
+    return carry
+}
+
+/// Unsigned subtraction `dst[0..len] = a[0..len] - b[0..len]`, returning borrow-out (`bool`).
+@inline
+@unsafe
+subLimbs :: fn(
+    dst: Ptr($Word),
+    a: Ptr(Word),
+    b: Ptr(Word),
+    $$len: usize,
+    $$bits: usize = 0,
+) -> bool {
+    borrow := false
+    #if #known(len) && len == 2 {
+        p0 := a.read().borrowingSub(b.read(), false)
+        p1 := a.add(1usize).read().borrowingSub(b.add(1usize).read(), p0.1)
+        dst.write(p0.0)
+        dst.add(1usize).write(p1.0)
+        borrow = p1.1
+    } else #if #known(len) && len == 4 {
+        p0 := a.read().borrowingSub(b.read(), false)
+        p1 := a.add(1usize).read().borrowingSub(b.add(1usize).read(), p0.1)
+        p2 := a.add(2usize).read().borrowingSub(b.add(2usize).read(), p1.1)
+        p3 := a.add(3usize).read().borrowingSub(b.add(3usize).read(), p2.1)
+        dst.write(p0.0)
+        dst.add(1usize).write(p1.0)
+        dst.add(2usize).write(p2.0)
+        dst.add(3usize).write(p3.0)
+        borrow = p3.1
+    } else {
+        for i in 0usize..len {
+            p := a.add(i).read().borrowingSub(b.add(i).read(), borrow)
+            dst.add(i).write(p.0)
+            borrow = p.1
+        }
+    }
+    maskTopLimb(dst, len, bits)
+    return borrow
+}
+
+/// Two's-complement negation `dst[0..len] = -a[0..len]`.
+@inline
+@unsafe
+negLimbs :: fn(
+    dst: Ptr($Word),
+    a: Ptr(Word),
+    $$len: usize,
+    $$bits: usize = 0,
+) {
+    carry := true
+    for i in 0usize..len {
+        inv: Word = ~a.add(i).read()
+        p := inv.carryingAdd(0, carry)
+        dst.add(i).write(p.0)
+        carry = p.1
+    }
+    maskTopLimb(dst, len, bits)
+}
+
+// =====================================================================================================================
+// MARK: SIMD bitwise operations & shifts
+// =====================================================================================================================
+
+/// Bitwise AND `dst[0..len] = a[0..len] & b[0..len]` using target-native `Simd(Word)`.
+@inline
+@unsafe
+bitAndLimbs :: fn(dst: Ptr($Word), a: Ptr(Word), b: Ptr(Word), $$len: usize) {
+    V :: Simd(Word)
+    lanes := simdMinLanes(V) * vscale()
+    i := 0usize
+    while i + lanes <= len {
+        va := a.add(i).cast(V).read()
+        vb := b.add(i).cast(V).read()
+        dst.add(i).cast(V).write(va & vb)
+        i += lanes
+    }
+    for j in i..len {
+        dst.add(j).write(a.add(j).read() & b.add(j).read())
+    }
+}
+
+/// Bitwise OR `dst[0..len] = a[0..len] | b[0..len]` using target-native `Simd(Word)`.
+@inline
+@unsafe
+bitOrLimbs :: fn(dst: Ptr($Word), a: Ptr(Word), b: Ptr(Word), $$len: usize) {
+    V :: Simd(Word)
+    lanes := simdMinLanes(V) * vscale()
+    i := 0usize
+    while i + lanes <= len {
+        va := a.add(i).cast(V).read()
+        vb := b.add(i).cast(V).read()
+        dst.add(i).cast(V).write(va | vb)
+        i += lanes
+    }
+    for j in i..len {
+        dst.add(j).write(a.add(j).read() | b.add(j).read())
+    }
+}
+
+/// Bitwise XOR `dst[0..len] = a[0..len] ^ b[0..len]` using target-native `Simd(Word)`.
+@inline
+@unsafe
+bitXorLimbs :: fn(dst: Ptr($Word), a: Ptr(Word), b: Ptr(Word), $$len: usize) {
+    V :: Simd(Word)
+    lanes := simdMinLanes(V) * vscale()
+    i := 0usize
+    while i + lanes <= len {
+        va := a.add(i).cast(V).read()
+        vb := b.add(i).cast(V).read()
+        dst.add(i).cast(V).write(va ^ vb)
+        i += lanes
+    }
+    for j in i..len {
+        dst.add(j).write(a.add(j).read() ^ b.add(j).read())
+    }
+}
+
+/// Bitwise NOT `dst[0..len] = ~a[0..len]` using target-native `Simd(Word)`.
+@inline
+@unsafe
+bitNotLimbs :: fn(dst: Ptr($Word), a: Ptr(Word), $$len: usize, $$bits: usize = 0) {
+    V :: Simd(Word)
+    lanes := simdMinLanes(V) * vscale()
+    ones := V.splat(Word.MAX)
+    i := 0usize
+    while i + lanes <= len {
+        va := a.add(i).cast(V).read()
+        dst.add(i).cast(V).write(va ^ ones)
+        i += lanes
+    }
+    for j in i..len {
+        dst.add(j).write(~a.add(j).read())
+    }
+    maskTopLimb(dst, len, bits)
+}
+
+/// Logical shift left `dst[0..len] = a[0..len] << shift` (safe when `dst == a`).
+@inline
+@unsafe
+shlLimbs :: fn(
+    dst: Ptr($Word),
+    a: Ptr(Word),
+    shift: usize,
+    $$len: usize,
+    $$bits: usize = 0,
+) {
+    wBits :: sizeOf(Word) * 8usize
+    wordShift := shift / wBits
+    bitShift := shift % wBits
+    if wordShift >= len {
+        zeroLimbs(dst, len)
+        return
+    }
+    if bitShift == 0usize {
+        for i in wordShift..len:-1 {
+            dst.add(i).write(a.add(i - wordShift).read())
+        }
+    } else {
+        bs := bitShift.to(Word)
+        rbs := (wBits - bitShift).to(Word)
+        for i in (wordShift + 1usize)..len:-1 {
+            hi := a.add(i - wordShift).read() << bs
+            lo := a.add(i - wordShift - 1usize).read() >> rbs
+            dst.add(i).write(hi | lo)
+        }
+        dst.add(wordShift).write(a.read() << bs)
+    }
+    for j in 0usize..wordShift {
+        dst.add(j).write(0)
+    }
+    maskTopLimb(dst, len, bits)
+}
+
+/// Logical shift right `dst[0..len] = a[0..len] >> shift` (safe when `dst == a`).
+@inline
+@unsafe
+lshrLimbs :: fn(
+    dst: Ptr($Word),
+    a: Ptr(Word),
+    shift: usize,
+    $$len: usize,
+) {
+    wBits :: sizeOf(Word) * 8usize
+    wordShift := shift / wBits
+    bitShift := shift % wBits
+    if wordShift >= len {
+        zeroLimbs(dst, len)
+        return
+    }
+    keep := len - wordShift
+    if bitShift == 0usize {
+        for i in 0usize..keep {
+            dst.add(i).write(a.add(i + wordShift).read())
+        }
+    } else {
+        bs := bitShift.to(Word)
+        lbs := (wBits - bitShift).to(Word)
+        for i in 0usize..(keep - 1usize) {
+            lo := a.add(i + wordShift).read() >> bs
+            hi := a.add(i + wordShift + 1usize).read() << lbs
+            dst.add(i).write(lo | hi)
+        }
+        dst.add(keep - 1usize).write(a.add(len - 1usize).read() >> bs)
+    }
+    for j in keep..len {
+        dst.add(j).write(0)
+    }
+}
+
+/// Arithmetic (signed) shift right `dst[0..len] = a[0..len] >> shift` (safe when `dst == a`).
+@inline
+@unsafe
+ashrLimbs :: fn(
+    dst: Ptr($Word),
+    a: Ptr(Word),
+    shift: usize,
+    $$len: usize,
+    $$bits: usize = 0,
+) {
+    wBits :: sizeOf(Word) * 8usize
+    totalBits := if bits != 0usize { bits } else { len * wBits }
+    signBitIdx := (totalBits - 1usize) % wBits
+    isNeg := ((a.add(len - 1usize).read() >> signBitIdx.to(Word)) & 1) != 0
+    if !isNeg {
+        lshrLimbs(dst, a, shift, len)
+        return
+    }
+    rem := bits % wBits
+    if bits != 0usize && rem != 0usize {
+        one :: (1).to(Word)
+        fillMask: Word = ~((one << rem.to(Word)) -% 1)
+        a.add(len - 1usize).write(a.add(len - 1usize).read() | fillMask)
+    }
+    allOnes :: Word.MAX
+    wordShift := shift / wBits
+    bitShift := shift % wBits
+    if wordShift >= len {
+        for i in 0usize..len {
+            dst.add(i).write(allOnes)
+        }
+        maskTopLimb(dst, len, bits)
+        return
+    }
+    keep := len - wordShift
+    if bitShift == 0usize {
+        for i in 0usize..keep {
+            dst.add(i).write(a.add(i + wordShift).read())
+        }
+    } else {
+        bs := bitShift.to(Word)
+        lbs := (wBits - bitShift).to(Word)
+        for i in 0usize..(keep - 1usize) {
+            lo := a.add(i + wordShift).read() >> bs
+            hi := a.add(i + wordShift + 1usize).read() << lbs
+            dst.add(i).write(lo | hi)
+        }
+        topLo := a.add(len - 1usize).read() >> bs
+        topHi := allOnes << lbs
+        dst.add(keep - 1usize).write(topLo | topHi)
+    }
+    for j in keep..len {
+        dst.add(j).write(allOnes)
+    }
+    maskTopLimb(dst, len, bits)
+}

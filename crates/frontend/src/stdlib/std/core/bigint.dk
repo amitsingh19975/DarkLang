@@ -1,0 +1,360 @@
+//! Freestanding, comptime-capable arbitrary-precision integer kernels (`std.core.bigint`).
+//!
+//! Submodules:
+//! - [`std.core.bigint.limbs`]: Target heuristics, carry/borrow add/sub/neg, shifts, `Simd(Word)` bitwise ops.
+//! - [`std.core.bigint.mul`]: Truncating & full multiplication (unrolled 2-limb, schoolbook, Karatsuba).
+//! - [`std.core.bigint.toom3`]: Toom-Cook 3-way multiplication ($O(n^{1.465})$) using Bodrato's 5-point sequence + `divExactBy3Limbs`.
+//! - [`std.core.bigint.ntt`]: GMP-style Schönhage–Strassen FFT/NTT in $\mathbb{Z}/(2^N + 1)\mathbb{Z}$ (zero multiplies in butterflies).
+//! - [`std.core.bigint.div`]: Single-limb short division, Knuth Algorithm D, signed `sdivRemLimbs`, GMP `divExactBy3Limbs`.
+//! - [`std.core.bigint.runtime`]: Internal opaque-pointer compiler entrypoints for `legalize-wide-ints`.
+
+use.export std.core.bigint.limbs.{
+    addLimbs,
+    ashrLimbs,
+    bitAndLimbs,
+    bitNotLimbs,
+    bitOrLimbs,
+    bitXorLimbs,
+    cmpLimbs,
+    copyLimbs,
+    defaultLimbBits,
+    defaultLimbType,
+    karatsubaCutoff,
+    limbsForBits,
+    lshrLimbs,
+    maskTopLimb,
+    negLimbs,
+    nttCutoff,
+    shlLimbs,
+    significantLimbs,
+    subLimbs,
+    toom3Cutoff,
+    zeroLimbs,
+}
+use.export std.core.bigint.mul.{
+    karatsubaScratchLen,
+    mulKaratsuba,
+    mulLimbs,
+    mulSchoolbook,
+}
+use.export std.core.bigint.toom3.{
+    mulToom3,
+    toom3ScratchLen,
+}
+use.export std.core.bigint.ntt.{
+    mulNtt,
+    nttScratchLen,
+}
+use.export std.core.bigint.div.{
+    divExactBy3Limbs,
+    divExactByOddLimbs,
+    modInverseOdd,
+    sdivRemLimbs,
+    udivRemBy1,
+    udivRemLimbs,
+}
+
+use .assert.{ assert }
+use .base
+use .mem.{ sizeOf, zeroed }
+use .ptr.{ Ptr }
+use .range
+use .test.{ test }
+use.syntax .syntax
+
+/// Full-width multiplication dispatcher: selects schoolbook, Karatsuba, Toom-Cook 3-way, or NTT
+/// based on [`karatsubaCutoff`], [`toom3Cutoff`], and [`nttCutoff`].
+///
+/// `scratch` must be large enough for the selected algorithm (`karatsubaScratchLen`,
+/// `toom3ScratchLen`, or `nttScratchU64Len` bytes cast to `Ptr(Word)`).
+@inline
+@unsafe
+mulFullLimbs :: fn(
+    dst: Ptr($Word),
+    a: Ptr(Word),
+    $$aLen: usize,
+    b: Ptr(Word),
+    $$bLen: usize,
+    scratch: Ptr(Word),
+) {
+    if aLen >= nttCutoff() && bLen >= nttCutoff() {
+        mulNtt(dst, a, aLen, b, bLen, scratch)
+    } else if aLen == bLen && aLen >= toom3Cutoff() {
+        mulToom3(dst, a, b, aLen, scratch, karatsubaCutoff(), toom3Cutoff())
+    } else if aLen == bLen && aLen >= karatsubaCutoff() {
+        mulKaratsuba(dst, a, b, aLen, scratch, karatsubaCutoff())
+    } else {
+        mulSchoolbook(dst, a, aLen, b, bLen)
+    }
+}
+
+// =====================================================================================================================
+// MARK: Unit tests (VM + JIT + comptime + u64 & u32 GPU limb paths + Karatsuba + signed div)
+// =====================================================================================================================
+
+#[test]
+`int carryingAdd, borrowingSub, wideningMul, carryingMulAdd, and wideningDiv` :: fn() {
+    p0 := u64.MAX.carryingAdd(1u64, false)
+    assert(p0.0 == 0u64 && p0.1)
+    p1 := u64.MAX.carryingAdd(u64.MAX, true)
+    assert(p1.0 == u64.MAX && p1.1)
+    d0 := 0u64.borrowingSub(1u64, false)
+    assert(d0.0 == u64.MAX && d0.1)
+    d1 := 0u64.borrowingSub(0u64, true)
+    assert(d1.0 == u64.MAX && d1.1)
+
+    mp := u64.MAX.wideningMul(u64.MAX)
+    assert(mp.0 == 1u64 && mp.1 == u64.MAX - 1u64)
+    macp := u64.MAX.carryingMulAdd(u64.MAX, u64.MAX, u64.MAX)
+    assert(macp.0 == u64.MAX && macp.1 == u64.MAX)
+
+    qr := u64.wideningDiv(1u64, 0u64, 3u64)
+    assert(qr.0 == 0x5555_5555_5555_5555u64 && qr.1 == 1u64)
+    qr2 := u64.wideningDiv(0xFFFF_FFFF_FFFF_FFFEu64, 0u64, u64.MAX)
+    assert(qr2.0 == u64.MAX - 1u64 && qr2.1 == u64.MAX - 1u64)
+
+    // u32 (GPU / 32-bit limb width)
+    p32 := u32.MAX.carryingAdd(1u32, false)
+    assert(p32.0 == 0u32 && p32.1)
+    m32 := u32.MAX.wideningMul(u32.MAX)
+    assert(m32.0 == 1u32 && m32.1 == u32.MAX - 1u32)
+    q32 := u32.wideningDiv(1u32, 0u32, 3u32)
+    assert(q32.0 == 0x5555_5555u32 && q32.1 == 1u32)
+}
+
+#[test]
+`bigint baked 128/256-bit limbs, shifts, and 32-bit GPU limb mode` :: fn() {
+    // 128-bit (u64, baked $$len = 2)
+    a: [2]u64 = [u64.MAX, 0u64]
+    b: [2]u64 = [1u64, 0u64]
+    sum := unsafe { zeroed([2]u64) }
+    diff := unsafe { zeroed([2]u64) }
+    prod := unsafe { zeroed([2]u64) }
+    unsafe {
+        c := addLimbs(sum.asPtr(), a.asPtr(), b.asPtr(), 2usize)
+        assert(!c && sum[0] == 0u64 && sum[1] == 1u64)
+        bw := subLimbs(diff.asPtr(), sum.asPtr(), b.asPtr(), 2usize)
+        assert(!bw && cmpLimbs(diff.asPtr(), a.asPtr(), 2usize) == 0i8)
+        mulLimbs(prod.asPtr(), sum.asPtr(), a.asPtr(), 2usize)
+        assert(prod[0] == 0u64 && prod[1] == u64.MAX)
+    }
+
+    // Shifts on 256-bit (u64, baked $$len = 4)
+    s0: [4]u64 = [1u64, 0u64, 0u64, 0u64]
+    s1 := unsafe { zeroed([4]u64) }
+    s2 := unsafe { zeroed([4]u64) }
+    unsafe {
+        shlLimbs(s1.asPtr(), s0.asPtr(), 130usize, 4usize)
+        assert(s1[0] == 0u64 && s1[1] == 0u64 && s1[2] == 4u64 && s1[3] == 0u64)
+        lshrLimbs(s2.asPtr(), s1.asPtr(), 130usize, 4usize)
+        assert(cmpLimbs(s2.asPtr(), s0.asPtr(), 4usize) == 0i8)
+    }
+
+    // 128-bit using u32 limbs (baked $$len = 4, GPU / 32-bit path)
+    g1: [4]u32 = [u32.MAX, 0u32, 0u32, 0u32]
+    g2: [4]u32 = [1u32, 0u32, 0u32, 0u32]
+    gSum := unsafe { zeroed([4]u32) }
+    gProd := unsafe { zeroed([4]u32) }
+    unsafe {
+        _ = addLimbs(gSum.asPtr(), g1.asPtr(), g2.asPtr(), 4usize)
+        assert(gSum[0] == 0u32 && gSum[1] == 1u32 && gSum[2] == 0u32 && gSum[3] == 0u32)
+        mulLimbs(gProd.asPtr(), gSum.asPtr(), g1.asPtr(), 4usize)
+        assert(gProd[0] == 0u32 && gProd[1] == u32.MAX && gProd[2] == 0u32)
+    }
+}
+
+#[test]
+`bigint Karatsuba matches schoolbook on odd and even limb counts` :: fn() {
+    // 15 limbs (odd, exercises recursive split + carry/borrow propagation with cutoff = 4)
+    a := unsafe { zeroed([15]u64) }
+    b := unsafe { zeroed([15]u64) }
+    for i in 0usize..15usize {
+        a[i] = (i.to(u64) *% 0x9E37_79B9_7F4A_7C15u64) ^ 0xCAFE_BABE_1234_5678u64
+        b[i] = (i.to(u64) *% 0xBF58_476D_1CE4_E5B9u64) ^ 0xDEAD_BEEF_8765_4321u64
+    }
+    outSchool := unsafe { zeroed([30]u64) }
+    outKara := unsafe { zeroed([30]u64) }
+    scratch := unsafe { zeroed([128]u64) }
+    unsafe {
+        mulSchoolbook(outSchool.asPtr(), a.asPtr(), 15usize, b.asPtr(), 15usize)
+        mulKaratsuba(outKara.asPtr(), a.asPtr(), b.asPtr(), 15usize, scratch.asPtr(), 4usize)
+        assert(cmpLimbs(outSchool.asPtr(), outKara.asPtr(), 30usize) == 0i8)
+    }
+}
+
+#[test]
+`bigint Knuth Algorithm D, signed sdivRem, dynamic limbs, and non-multiple-of-64 masking` :: fn() {
+    a: [4]u64 = [0x1122_3344_5566_7788u64, 0x99AA_BBCC_DDEE_FF00u64, 0xCAFE_BABE_DEAD_BEEFu64, 0x0123_4567_89AB_CDEFu64]
+    b: [4]u64 = [0x0FED_CBA9_8765_4321u64, 0x1357_9BDF_2468_ACE0u64, 0u64, 0u64]
+    q := unsafe { zeroed([4]u64) }
+    r := unsafe { zeroed([4]u64) }
+    scratch := unsafe { zeroed([17]u64) }
+
+    unsafe {
+        udivRemLimbs(q.asPtr(), r.asPtr(), a.asPtr(), b.asPtr(), scratch.asPtr(), 4usize)
+        assert(cmpLimbs(r.asPtr(), b.asPtr(), 4usize) < 0i8)
+
+        qb := zeroed([4]u64)
+        check := zeroed([4]u64)
+        mulLimbs(qb.asPtr(), q.asPtr(), b.asPtr(), 4usize)
+        _ = addLimbs(check.asPtr(), qb.asPtr(), r.asPtr(), 4usize)
+        assert(cmpLimbs(check.asPtr(), a.asPtr(), 4usize) == 0i8)
+
+        // Signed sdivRem: (-a) / b == (-q, -r)
+        negA := zeroed([4]u64)
+        sq := zeroed([4]u64)
+        sr := zeroed([4]u64)
+        expQ := zeroed([4]u64)
+        expR := zeroed([4]u64)
+        negLimbs(negA.asPtr(), a.asPtr(), 4usize)
+        negLimbs(expQ.asPtr(), q.asPtr(), 4usize)
+        negLimbs(expR.asPtr(), r.asPtr(), 4usize)
+        sdivRemLimbs(sq.asPtr(), sr.asPtr(), negA.asPtr(), b.asPtr(), scratch.asPtr(), 4usize)
+        assert(cmpLimbs(sq.asPtr(), expQ.asPtr(), 4usize) == 0i8)
+        assert(cmpLimbs(sr.asPtr(), expR.asPtr(), 4usize) == 0i8)
+    }
+
+    // Dynamic runtime $$len + baked non-64-multiple $$bits = 130 masking
+    d1: [3]u64 = [u64.MAX, u64.MAX, 0x3u64] // 2^130 - 1
+    d2: [3]u64 = [1u64, 0u64, 0u64]
+    dOut := unsafe { zeroed([3]u64) }
+    dynLen := 3usize
+    unsafe {
+        _ = addLimbs(dOut.asPtr(), d1.asPtr(), d2.asPtr(), dynLen, 130usize)
+    }
+    assert(dOut[0] == 0u64 && dOut[1] == 0u64 && dOut[2] == 0u64)
+}
+
+#[test]
+`bigint Simd(Word) bitwise ops across vector chunks and scalar tail` :: fn() {
+    a: [7]u64 = [
+        0xF0F0_F0F0_F0F0_F0F0u64, 0xAAAA_AAAA_AAAA_AAAAu64, 0x1234_5678_9ABC_DEF0u64, 0xFFFF_0000_FFFF_0000u64,
+        0x00FF_00FF_00FF_00FFu64, 0x5555_5555_5555_5555u64, 0xCAFE_BABE_DEAD_BEEFu64,
+    ]
+    b: [7]u64 = [
+        0x0F0F_0F0F_0F0F_0F0Fu64, 0x5555_5555_5555_5555u64, 0xFEDC_BA98_7654_3210u64, 0x0000_FFFF_0000_FFFFu64,
+        0xFF00_FF00_FF00_FF00u64, 0xAAAA_AAAA_AAAA_AAAAu64, 0x0123_4567_89AB_CDEFu64,
+    ]
+    outAnd := unsafe { zeroed([7]u64) }
+    outOr := unsafe { zeroed([7]u64) }
+    outXor := unsafe { zeroed([7]u64) }
+    outNot := unsafe { zeroed([7]u64) }
+    unsafe {
+        bitAndLimbs(outAnd.asPtr(), a.asPtr(), b.asPtr(), 7usize)
+        bitOrLimbs(outOr.asPtr(), a.asPtr(), b.asPtr(), 7usize)
+        bitXorLimbs(outXor.asPtr(), a.asPtr(), b.asPtr(), 7usize)
+        bitNotLimbs(outNot.asPtr(), a.asPtr(), 7usize)
+    }
+    for i in 0usize..7usize {
+        assert(outAnd[i] == (a[i] & b[i]))
+        assert(outOr[i] == (a[i] | b[i]))
+        assert(outXor[i] == (a[i] ^ b[i]))
+        assert(outNot[i] == (~a[i]))
+    }
+}
+
+#[test]
+`bigint GMP divExactBy3Limbs and divExactByOddLimbs (u64 and u32)` :: fn() {
+    // Construct exact multiples of 3 and 15 on 256-bit (4x u64) and verify round-trip
+    orig: [4]u64 = [0xFFFF_FFFF_FFFF_FFFEu64, 0x5555_5555_5555_5555u64, 0xAAAA_AAAA_AAAA_AAAAu64, 0x0123_4567_89AB_CDEFu64]
+    three: [4]u64 = [3u64, 0u64, 0u64, 0u64]
+    fifteen: [4]u64 = [15u64, 0u64, 0u64, 0u64]
+    prod3 := unsafe { zeroed([4]u64) }
+    prod15 := unsafe { zeroed([4]u64) }
+    q3 := unsafe { zeroed([4]u64) }
+    q15 := unsafe { zeroed([4]u64) }
+
+    unsafe {
+        mulLimbs(prod3.asPtr(), orig.asPtr(), three.asPtr(), 4usize)
+        bw3 := divExactBy3Limbs(q3.asPtr(), prod3.asPtr(), 4usize)
+        assert(bw3 == 0u64 && cmpLimbs(q3.asPtr(), orig.asPtr(), 4usize) == 0i8)
+
+        // In-place divExactBy3Limbs
+        bw3InPlace := divExactBy3Limbs(prod3.asPtr(), prod3.asPtr(), 4usize)
+        assert(bw3InPlace == 0u64 && cmpLimbs(prod3.asPtr(), orig.asPtr(), 4usize) == 0i8)
+
+        // General odd exact division by 15
+        mulLimbs(prod15.asPtr(), orig.asPtr(), fifteen.asPtr(), 4usize)
+        bw15 := divExactByOddLimbs(q15.asPtr(), prod15.asPtr(), 15u64, 4usize)
+        assert(bw15 == 0u64 && cmpLimbs(q15.asPtr(), orig.asPtr(), 4usize) == 0i8)
+    }
+
+    // u32 (GPU limb width) divExactBy3Limbs
+    orig32: [4]u32 = [0xFFFF_FFFEu32, 0x5555_5555u32, 0xAAAA_AAAAu32, 0x0123_4567u32]
+    three32: [4]u32 = [3u32, 0u32, 0u32, 0u32]
+    prod32 := unsafe { zeroed([4]u32) }
+    q32 := unsafe { zeroed([4]u32) }
+    unsafe {
+        mulLimbs(prod32.asPtr(), orig32.asPtr(), three32.asPtr(), 4usize)
+        bw32 := divExactBy3Limbs(q32.asPtr(), prod32.asPtr(), 4usize)
+        assert(bw32 == 0u32 && cmpLimbs(q32.asPtr(), orig32.asPtr(), 4usize) == 0i8)
+    }
+}
+
+#[test]
+`bigint Toom-Cook 3-way matches schoolbook (u64 and u32, odd and even sizes)` :: fn() {
+    // 23 u64 limbs (non-multiple of 3 -> exercises unbalanced top part l = 23 - 16 = 7, k = 8)
+    a := unsafe { zeroed([23]u64) }
+    b := unsafe { zeroed([23]u64) }
+    for i in 0usize..23usize {
+        a[i] = (i.to(u64) *% 0x9E37_79B9_7F4A_7C15u64) ^ 0xF0E1_D2C3_B4A5_9687u64
+        b[i] = (i.to(u64) *% 0xBF58_476D_1CE4_E5B9u64) ^ 0x1357_9BDF_2468_ACE0u64
+    }
+    outSchool := unsafe { zeroed([46]u64) }
+    outToom := unsafe { zeroed([46]u64) }
+    scratch := unsafe { zeroed([512]u64) }
+    unsafe {
+        mulSchoolbook(outSchool.asPtr(), a.asPtr(), 23usize, b.asPtr(), 23usize)
+        mulToom3(outToom.asPtr(), a.asPtr(), b.asPtr(), 23usize, scratch.asPtr(), 4usize, 6usize)
+        assert(cmpLimbs(outSchool.asPtr(), outToom.asPtr(), 46usize) == 0i8)
+    }
+
+    // 18 u32 limbs (GPU / 32-bit path, multiple of 3 -> k = 6, l = 6)
+    a32 := unsafe { zeroed([18]u32) }
+    b32 := unsafe { zeroed([18]u32) }
+    for i in 0usize..18usize {
+        a32[i] = (i.to(u32) *% 0x9E37_79B9u32) ^ 0xDEAD_BEEFu32
+        b32[i] = (i.to(u32) *% 0x85EB_CA6Bu32) ^ 0xCAFE_BABEu32
+    }
+    s32 := unsafe { zeroed([36]u32) }
+    t32 := unsafe { zeroed([36]u32) }
+    sc32 := unsafe { zeroed([300]u32) }
+    unsafe {
+        mulSchoolbook(s32.asPtr(), a32.asPtr(), 18usize, b32.asPtr(), 18usize)
+        mulToom3(t32.asPtr(), a32.asPtr(), b32.asPtr(), 18usize, sc32.asPtr(), 4usize, 6usize)
+        assert(cmpLimbs(s32.asPtr(), t32.asPtr(), 36usize) == 0i8)
+    }
+}
+
+#[test]
+`bigint GMP Schonhage-Strassen FFT/NTT matches schoolbook (u64 and u32)` :: fn() {
+    // 16 u64 limbs (1024-bit x 1024-bit -> 2048-bit)
+    a := unsafe { zeroed([16]u64) }
+    b := unsafe { zeroed([16]u64) }
+    for i in 0usize..16usize {
+        a[i] = (i.to(u64) *% 0xD1B5_4A32_D192_ED03u64) ^ 0xFFFF_0000_AAAA_5555u64
+        b[i] = (i.to(u64) *% 0x94D0_49BB_1331_11EBu64) ^ 0x1234_5678_9ABC_DEF0u64
+    }
+    outSchool := unsafe { zeroed([32]u64) }
+    outNtt := unsafe { zeroed([32]u64) }
+    scratch := unsafe { zeroed([512]u64) }
+    unsafe {
+        mulSchoolbook(outSchool.asPtr(), a.asPtr(), 16usize, b.asPtr(), 16usize)
+        mulNtt(outNtt.asPtr(), a.asPtr(), 16usize, b.asPtr(), 16usize, scratch.asPtr())
+        assert(cmpLimbs(outSchool.asPtr(), outNtt.asPtr(), 32usize) == 0i8)
+    }
+
+    // 13 x 9 u32 limbs (asymmetric + native 32-bit GPU limb path — zero u64 used!)
+    a32 := unsafe { zeroed([13]u32) }
+    b32 := unsafe { zeroed([9]u32) }
+    for i in 0usize..13usize { a32[i] = (i.to(u32) *% 0x9E37_79B9u32) ^ 0xFFFF_FFFFu32 }
+    for i in 0usize..9usize { b32[i] = (i.to(u32) *% 0x85EB_CA6Bu32) ^ 0x1357_9BDFu32 }
+    s32 := unsafe { zeroed([22]u32) }
+    n32 := unsafe { zeroed([22]u32) }
+    sc32 := unsafe { zeroed([512]u32) }
+    unsafe {
+        mulSchoolbook(s32.asPtr(), a32.asPtr(), 13usize, b32.asPtr(), 9usize)
+        mulNtt(n32.asPtr(), a32.asPtr(), 13usize, b32.asPtr(), 9usize, sc32.asPtr())
+        assert(cmpLimbs(s32.asPtr(), n32.asPtr(), 22usize) == 0i8)
+    }
+}

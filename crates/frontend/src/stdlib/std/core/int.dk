@@ -1521,6 +1521,170 @@ extend $T where Unsigned(T) && T.Info.lanes == 1 {
     /// Wrapping unsigned remainder (identical to `%`, traps on `rhs == 0`).
     @inline
     wrappingRem :: fn(self, rhs: Base(T)) -> Base(T) = self % rhs
+
+    /// Unsigned addition with carry-in: returns `(wrappedSum, carryOut)`.
+    ///
+    /// Uses `arith.addui_extended` on CPUs / VM JIT and pure wrapping `+`/`<` on GPUs.
+    @inline(.always)
+    carryingAdd :: fn(self, rhs: Base(T), carry: bool) -> (Base(T), bool) {
+        #if info().target.isGpu() || T.Info.bits > 64 {
+            s1 := self +% rhs
+            c1 := s1 < self
+            cin: Base(T) = if carry { 1 } else { 0 }
+            s2 := s1 +% cin
+            c2 := s2 < s1
+            return (s2, c1 || c2)
+        } else {
+            cin: Base(T) = if carry { 1 } else { 0 }
+            return #ir(%cin = cin, !U = Base(T), !R = (Base(T), bool)) {
+                %s1, %c1 = arith.addui_extended %self, %rhs : U, i1
+                %s2, %c2 = arith.addui_extended %s1, %cin : U, i1
+                %cout = arith.ori %c1, %c2 : i1
+                %r = struct.make %s2, %cout : R
+                scf.yield %r : R
+            }
+        }
+    }
+
+    /// Unsigned subtraction with borrow-in: returns `(wrappedDiff, borrowOut)`.
+    ///
+    /// Uses `llvm.intr.usub.with.overflow` on CPUs / VM JIT (lowers to hardware `subs`/`sbcs` on
+    /// AArch64 and `sub`/`sbb` on x86-64) and pure wrapping `-`/`<` on GPUs.
+    @inline(.always)
+    borrowingSub :: fn(self, rhs: Base(T), borrow: bool) -> (Base(T), bool) {
+        #if info().target.isGpu() || T.Info.bits > 64 {
+            b1 := self < rhs
+            d1 := self -% rhs
+            bin: Base(T) = if borrow { 1 } else { 0 }
+            b2 := d1 < bin
+            d2 := d1 -% bin
+            return (d2, b1 || b2)
+        } else {
+            bin: Base(T) = if borrow { 1 } else { 0 }
+            return #ir(%bin = bin, !U = Base(T), !R = (Base(T), bool)) {
+                %p1 = llvm.intr.usub.with.overflow %self, %rhs : U
+                %d1 = llvm.extractvalue %p1[0] : !llvm.struct<(U, i1)>
+                %b1 = llvm.extractvalue %p1[1] : !llvm.struct<(U, i1)>
+                %p2 = llvm.intr.usub.with.overflow %d1, %bin : U
+                %d2 = llvm.extractvalue %p2[0] : !llvm.struct<(U, i1)>
+                %b2 = llvm.extractvalue %p2[1] : !llvm.struct<(U, i1)>
+                %bout = arith.ori %b1, %b2 : i1
+                %r = struct.make %d2, %bout : R
+                scf.yield %r : R
+            }
+        }
+    }
+
+    /// Full double-width unsigned multiplication: returns `(low, high)` such that
+    /// `self * rhs == low + high * 2^bits`.
+    ///
+    /// Uses `arith.mului_extended` on CPUs / VM JIT and a portable half-word split on GPUs.
+    @inline(.always)
+    wideningMul :: fn(self, rhs: Base(T)) -> (Base(T), Base(T)) {
+        #if !info().target.isGpu() && T.Info.bits <= 64 {
+            return #ir(!U = Base(T), !R = (Base(T), Base(T))) {
+                %lo, %hi = arith.mului_extended %self, %rhs : U
+                %r = struct.make %lo, %hi : R
+                scf.yield %r : R
+            }
+        } else {
+            one: Base(T) = 1
+            half: Base(T) = (T.Info.bits / 2).to(Base(T))
+            loMask: Base(T) = (one << half) -% 1
+            a0 := self & loMask
+            a1 := self >> half
+            b0 := rhs & loMask
+            b1 := rhs >> half
+
+            p00 := a0 *% b0
+            p01 := a0 *% b1
+            p10 := a1 *% b0
+            p11 := a1 *% b1
+
+            mid := (p00 >> half) +% (p01 & loMask) +% (p10 & loMask)
+            lo := (p00 & loMask) | (mid << half)
+            hi := p11 +% (p01 >> half) +% (p10 >> half) +% (mid >> half)
+            return (lo, hi)
+        }
+    }
+
+    /// Double-width multiply-with-carry: returns `(low, high)` of `self * rhs + carry`.
+    @inline(.always)
+    carryingMul :: fn(self, rhs: Base(T), carry: Base(T)) -> (Base(T), Base(T)) {
+        p := self.wideningMul(rhs)
+        a := p.0.carryingAdd(carry, false)
+        hi2 := p.1 +% (if a.1 { 1 } else { 0 })
+        return (a.0, hi2)
+    }
+
+    /// Double-width multiply-accumulate: returns `(low, high)` of `self * rhs + addend + carry`.
+    /// Never overflows 2 words because `(2^w - 1)^2 + 2*(2^w - 1) == 2^(2w) - 1`.
+    @inline(.always)
+    carryingMulAdd :: fn(self, rhs: Base(T), addend: Base(T), carry: Base(T)) -> (Base(T), Base(T)) {
+        p := self.wideningMul(rhs)
+        a1 := p.0.carryingAdd(addend, false)
+        a2 := a1.0.carryingAdd(carry, false)
+        hi2 := p.1 +% (if a1.1 { 1 } else { 0 }) +% (if a2.1 { 1 } else { 0 })
+        return (a2.0, hi2)
+    }
+
+    /// Exact double-width unsigned division: divides `(hi * 2^bits + lo)` by `divisor`,
+    /// returning `(quotient, remainder)`.
+    ///
+    /// Precondition: `hi < divisor` (and `divisor != 0`), guaranteeing `quotient` fits in `Base(T)`.
+    /// Uses portable half-word Knuth division (requires no wider integer type).
+    @inline
+    wideningDiv :: fn(hi: Base(T), lo: Base(T), divisor: Base(T)) -> (Base(T), Base(T)) {
+        if hi == 0 {
+            return (lo / divisor, lo % divisor)
+        }
+        one :: (1).to(Base(T))
+        bits :: T.Info.bits
+        half :: bits / 2
+        halfT :: half.to(Base(T))
+        base :: one << halfT
+        loMask :: base - 1
+
+        s := divisor.leadingZeros()
+        sT: Base(T) = s.to(Base(T))
+        vn := divisor << sT
+        un32 := if s == 0 {
+            hi
+        } else {
+            (hi << sT) | (lo >> (bits - s).to(Base(T)))
+        }
+        un10 := lo << sT
+
+        vn1 := vn >> halfT
+        vn0 := vn & loMask
+        un1 := un10 >> halfT
+        un0 := un10 & loMask
+
+        // High half-word of quotient
+        q1 := un32 / vn1
+        rhat := un32 -% (q1 *% vn1)
+        while q1 >= base || (q1 *% vn0) > (base *% rhat +% un1) {
+            q1 = q1 -% 1
+            rhat = rhat +% vn1
+            if rhat >= base {
+                break
+            }
+        }
+        un21 := (un32 *% base) +% un1 -% (q1 *% vn)
+
+        // Low half-word of quotient
+        q0 := un21 / vn1
+        rhat = un21 -% (q0 *% vn1)
+        while q0 >= base || (q0 *% vn0) > (base *% rhat +% un0) {
+            q0 = q0 -% 1
+            rhat = rhat +% vn1
+            if rhat >= base {
+                break
+            }
+        }
+        rem := ((un21 *% base) +% un0 -% (q0 *% vn)) >> sT
+        return ((q1 *% base) +% q0, rem)
+    }
 }
 
 extend $T where Signed(T) && T.Info.lanes == 1 {

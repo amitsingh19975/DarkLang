@@ -1,0 +1,247 @@
+//! Toom-Cook 3-way multiplication ($O(n^{1.465})$) using Bodrato's optimal 5-point evaluation
+//! (`0, 1, -1, -2, inf`) and GMP-style [`divExactBy3Limbs`].
+//!
+//! 100% freestanding: uses a caller-provided scratch buffer with zero heap allocation.
+
+use std.core.base
+use std.core.bigint.div.{ divExactBy3Limbs }
+use std.core.bigint.limbs.{ addLimbs, cmpLimbs, copyLimbs, lshrLimbs, shlLimbs, subLimbs, zeroLimbs }
+use std.core.bigint.mul.{ mulKaratsuba, mulSchoolbook }
+use std.core.ptr.{ Ptr }
+use std.core.range
+use.syntax std.core.syntax
+
+/// Signed magnitude add: `(dst, sign) = (a, sa) + (b, sb)` on `n` limbs (no overflow assumed).
+@inline
+@unsafe
+saddMag :: fn(
+    dst: Ptr($Word),
+    a: Ptr(Word),
+    sa: bool,
+    b: Ptr(Word),
+    sb: bool,
+    n: usize,
+) -> bool {
+    if (sa && sb) || (!sa && !sb) {
+        _ = addLimbs(dst, a, b, n)
+        return sa
+    }
+    c := cmpLimbs(a, b, n)
+    if c >= 0i8 {
+        _ = subLimbs(dst, a, b, n)
+        if c == 0i8 { return false }
+        return sa
+    } else {
+        _ = subLimbs(dst, b, a, n)
+        return sb
+    }
+}
+
+/// Signed magnitude sub: `(dst, sign) = (a, sa) - (b, sb)` on `n` limbs.
+@inline
+@unsafe
+ssubMag :: fn(
+    dst: Ptr($Word),
+    a: Ptr(Word),
+    sa: bool,
+    b: Ptr(Word),
+    sb: bool,
+    n: usize,
+) -> bool = saddMag(dst, a, sa, b, !sb, n)
+
+/// Scratch words required by [`mulToom3`] for balanced `n`-limb operands.
+@inline(.always)
+toom3ScratchLen :: fn(n: usize) -> usize = 10usize * n + 64usize
+
+/// Freestanding balanced Toom-Cook 3-way multiplication: `dst[0..(2*n)] = a[0..n] * b[0..n]`.
+///
+/// Falls back to [`mulKaratsuba`] when `n < toom3Cut` (and [`mulSchoolbook`] below `karaCut`).
+/// `scratch` must have capacity at least [`toom3ScratchLen`]`(n)` words.
+@unsafe
+mulToom3 :: fn(
+    dst: Ptr($Word),
+    a: Ptr(Word),
+    b: Ptr(Word),
+    n: usize,
+    scratch: Ptr(Word),
+    karaCut: usize,
+    toom3Cut: usize,
+) {
+    if n < toom3Cut || n < 6usize {
+        mulKaratsuba(dst, a, b, n, scratch, karaCut)
+        return
+    }
+
+    // Split into 3 parts: a0[0..k], a1[k..2k], a2[2k..n] with l = n - 2k (1 <= l <= k)
+    k := (n + 2usize) / 3usize
+    l := n - 2usize * k
+    a0 := a
+    a1 := a.add(k)
+    a2 := a.add(2usize * k)
+    b0 := b
+    b1 := b.add(k)
+    b2 := b.add(2usize * k)
+
+    // Evaluation buffers: each fits in kp1 = k + 1 limbs (since |a0 - 2*a1 + 4*a2| < 5 * B^k)
+    kp1 := k + 1usize
+    // Interpolation buffers: each fits in m = 2*kp1 = 2*k + 2 limbs
+    m := 2usize * kp1
+
+    p1 := scratch
+    q1 := p1.add(kp1)
+    pm1 := q1.add(kp1)
+    qm1 := pm1.add(kp1)
+    pm2 := qm1.add(kp1)
+    qm2 := pm2.add(kp1)
+    ta := qm2.add(kp1)
+    tb := ta.add(kp1)
+
+    r0 := tb.add(kp1)
+    rInf := r0.add(m)
+    r1 := rInf.add(m)
+    rm1 := r1.add(m)
+    rm2 := rm1.add(m)
+    nextScratch := rm2.add(m)
+
+    // Evaluate a at 1, -1, -2:
+    //   ta = a0 + a2 (kp1 limbs)
+    zeroLimbs(ta, kp1)
+    copyLimbs(ta, a0, k)
+    cTa := addLimbs(ta, ta, a2, l)
+    if cTa {
+        idx := l
+        while idx < kp1 {
+            p := ta.add(idx).read().carryingAdd(0, true)
+            ta.add(idx).write(p.0)
+            if !p.1 { break }
+            idx += 1usize
+        }
+    }
+
+    // p1 = ta + a1
+    zeroLimbs(p1, kp1)
+    copyLimbs(p1, a1, k)
+    _ = addLimbs(p1, ta, p1, kp1)
+
+    // pm1 = ta - a1 (with sign sa_m1)
+    zeroLimbs(pm1, kp1)
+    copyLimbs(pm1, a1, k)
+    saM1 := ssubMag(pm1, ta, false, pm1, false, kp1)
+
+    // pm2 = (pm1 + a2) * 2 - a0 = a0 - 2*a1 + 4*a2
+    // Use ta as temp for padded a2, then padded a0
+    zeroLimbs(ta, kp1)
+    copyLimbs(ta, a2, l)
+    saTmp := saddMag(pm2, pm1, saM1, ta, false, kp1)
+    shlLimbs(pm2, pm2, 1usize, kp1)
+    zeroLimbs(ta, kp1)
+    copyLimbs(ta, a0, k)
+    saM2 := ssubMag(pm2, pm2, saTmp, ta, false, kp1)
+
+    // Evaluate b at 1, -1, -2:
+    zeroLimbs(tb, kp1)
+    copyLimbs(tb, b0, k)
+    cTb := addLimbs(tb, tb, b2, l)
+    if cTb {
+        idx := l
+        while idx < kp1 {
+            p := tb.add(idx).read().carryingAdd(0, true)
+            tb.add(idx).write(p.0)
+            if !p.1 { break }
+            idx += 1usize
+        }
+    }
+
+    zeroLimbs(q1, kp1)
+    copyLimbs(q1, b1, k)
+    _ = addLimbs(q1, tb, q1, kp1)
+
+    zeroLimbs(qm1, kp1)
+    copyLimbs(qm1, b1, k)
+    sbM1 := ssubMag(qm1, tb, false, qm1, false, kp1)
+
+    zeroLimbs(tb, kp1)
+    copyLimbs(tb, b2, l)
+    sbTmp := saddMag(qm2, qm1, sbM1, tb, false, kp1)
+    shlLimbs(qm2, qm2, 1usize, kp1)
+    zeroLimbs(tb, kp1)
+    copyLimbs(tb, b0, k)
+    sbM2 := ssubMag(qm2, qm2, sbTmp, tb, false, kp1)
+
+    // 5 recursive multiplications (all unsigned magnitudes)
+    zeroLimbs(r0, m)
+    mulToom3(r0, a0, b0, k, nextScratch, karaCut, toom3Cut)
+
+    zeroLimbs(rInf, m)
+    mulToom3(rInf, a2, b2, l, nextScratch, karaCut, toom3Cut)
+
+    mulToom3(r1, p1, q1, kp1, nextScratch, karaCut, toom3Cut)
+
+    mulToom3(rm1, pm1, qm1, kp1, nextScratch, karaCut, toom3Cut)
+    srM1 := (saM1 && !sbM1) || (!saM1 && sbM1)
+
+    mulToom3(rm2, pm2, qm2, kp1, nextScratch, karaCut, toom3Cut)
+    srM2 := (saM2 && !sbM2) || (!saM2 && sbM2)
+
+    // Bodrato's 5-point interpolation (all in-place on r1, rm1, rm2):
+    // 1. r3 = (rm2 - r1) / 3   (stored in rm2, sign sr3)
+    sr3 := ssubMag(rm2, rm2, srM2, r1, false, m)
+    _ = divExactBy3Limbs(rm2, rm2, m)
+
+    // 2. r1_new = (r1 - rm1) / 2  (stored in r1, sign sr1)
+    sr1 := ssubMag(r1, r1, false, rm1, srM1, m)
+    lshrLimbs(r1, r1, 1usize, m)
+
+    // 3. r2 = rm1 - r0   (stored in rm1, sign sr2)
+    sr2 := ssubMag(rm1, rm1, srM1, r0, false, m)
+
+    // 4. r3 = (r2 - r3) / 2 + 2 * rInf   (stored in rm2)
+    sr3 = ssubMag(rm2, rm1, sr2, rm2, sr3, m)
+    lshrLimbs(rm2, rm2, 1usize, m)
+    // Add 2 * rInf (use nextScratch[0..m] as temp for 2 * rInf)
+    shlLimbs(nextScratch, rInf, 1usize, m)
+    sr3 = saddMag(rm2, rm2, sr3, nextScratch, false, m)
+
+    // 5. r2 = r2 + r1_new - rInf   (stored in rm1)
+    sr2 = saddMag(rm1, rm1, sr2, r1, sr1, m)
+    sr2 = ssubMag(rm1, rm1, sr2, rInf, false, m)
+
+    // 6. r1_new = r1_new - r3   (stored in r1)
+    sr1 = ssubMag(r1, r1, sr1, rm2, sr3, m)
+
+    // Recompose: dst = r0 + r1*B^k + r2*B^(2k) + r3*B^(3k) + rInf*B^(4k)
+    // Note: all final coefficients r0, r1, rm1(=r2), rm2(=r3), rInf are guaranteed non-negative.
+    outLen := 2usize * n
+    zeroLimbs(dst, outLen)
+    copyLimbs(dst, r0, 2usize * k)
+
+    // Add r1 at offset k
+    addWithProp(dst, outLen, k, r1, m)
+    // Add r2 (= rm1) at offset 2*k
+    addWithProp(dst, outLen, 2usize * k, rm1, m)
+    // Add r3 (= rm2) at offset 3*k
+    addWithProp(dst, outLen, 3usize * k, rm2, m)
+    // Add rInf at offset 4*k
+    if 4usize * k < outLen {
+        addWithProp(dst, outLen, 4usize * k, rInf, 2usize * l)
+    }
+}
+
+/// Adds `src[0..srcLen]` into `dst[off..dstLen]` with carry propagation, clamping to `dstLen`.
+@inline
+@unsafe
+addWithProp :: fn(dst: Ptr($Word), dstLen: usize, off: usize, src: Ptr(Word), srcLen: usize) {
+    if off >= dstLen { return }
+    avail := dstLen - off
+    n := if srcLen < avail { srcLen } else { avail }
+    c := addLimbs(dst.add(off), dst.add(off), src, n)
+    if c {
+        idx := off + n
+        while idx < dstLen {
+            p := dst.add(idx).read().carryingAdd(0, true)
+            dst.add(idx).write(p.0)
+            if !p.1 { break }
+            idx += 1usize
+        }
+    }
+}

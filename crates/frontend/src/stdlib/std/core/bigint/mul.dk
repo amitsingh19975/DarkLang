@@ -1,0 +1,185 @@
+//! Multi-precision multiplication algorithms for [`std.core.bigint`].
+//!
+//! Dispatches across algorithms by limb count and target heuristics:
+//! - `len == 2`: unrolled 2-limb fast path
+//! - `len < karatsubaCutoff()`: schoolbook $O(n^2)$
+//! - `len >= karatsubaCutoff()`: freestanding Karatsuba $O(n^{1.585})$ using caller-supplied scratch
+//! - Extensible cleanly to Toom-Cook (`toom3Cutoff`) and NTT (`nttCutoff`).
+
+use std.core.base
+use std.core.bigint.limbs.{ addLimbs, copyLimbs, karatsubaCutoff, maskTopLimb, subLimbs, zeroLimbs }
+use std.core.ptr.{ Ptr }
+use std.core.range
+use.syntax std.core.syntax
+
+/// Truncating multiplication `dst[0..len] = (a[0..len] * b[0..len]) mod 2^(len*W)` (`dst` must not alias `a`/`b`).
+@inline
+@unsafe
+mulLimbs :: fn(
+    dst: Ptr($Word),
+    a: Ptr(Word),
+    b: Ptr(Word),
+    $$len: usize,
+    $$bits: usize = 0,
+) {
+    #if #known(len) && len == 2 {
+        a0 := a.read()
+        a1 := a.add(1usize).read()
+        b0 := b.read()
+        b1 := b.add(1usize).read()
+        p := a0.wideningMul(b0)
+        hi := p.1 +% (a0 *% b1) +% (a1 *% b0)
+        dst.write(p.0)
+        dst.add(1usize).write(hi)
+    } else {
+        zeroLimbs(dst, len)
+        for i in 0usize..len {
+            ai := a.add(i).read()
+            if ai == 0 { continue }
+            carry: Word = 0
+            limit := len - i
+            for j in 0usize..limit {
+                p := ai.carryingMulAdd(b.add(j).read(), dst.add(i + j).read(), carry)
+                dst.add(i + j).write(p.0)
+                carry = p.1
+            }
+        }
+    }
+    maskTopLimb(dst, len, bits)
+}
+
+/// Full-width schoolbook multiplication `dst[0..(aLen + bLen)] = a[0..aLen] * b[0..bLen]`.
+/// `dst` must not alias `a` or `b`.
+@inline
+@unsafe
+mulSchoolbook :: fn(
+    dst: Ptr($Word),
+    a: Ptr(Word),
+    $$aLen: usize,
+    b: Ptr(Word),
+    $$bLen: usize,
+) {
+    outLen := aLen + bLen
+    for k in 0usize..outLen {
+        dst.add(k).write(0)
+    }
+    for i in 0usize..aLen {
+        ai := a.add(i).read()
+        if ai == 0 { continue }
+        carry: Word = 0
+        for j in 0usize..bLen {
+            p := ai.carryingMulAdd(b.add(j).read(), dst.add(i + j).read(), carry)
+            dst.add(i + j).write(p.0)
+            carry = p.1
+        }
+        dst.add(i + bLen).write(dst.add(i + bLen).read() +% carry)
+    }
+}
+
+/// Scratch words required by [`mulKaratsuba`] for equal-length `n`-limb operands (`4 * n + 8`).
+@inline(.always)
+karatsubaScratchLen :: fn(n: usize) -> usize = 4usize * n + 8usize
+
+/// Freestanding balanced Karatsuba multiplication: `dst[0..(2*n)] = a[0..n] * b[0..n]`.
+///
+/// Uses `scratch` (at least [`karatsubaScratchLen`]`(n)` words) with zero heap allocation.
+/// Falls back to [`mulSchoolbook`] when `n < cutoff`.
+@unsafe
+mulKaratsuba :: fn(
+    dst: Ptr($Word),
+    a: Ptr(Word),
+    b: Ptr(Word),
+    n: usize,
+    scratch: Ptr(Word),
+    cutoff: usize,
+) {
+    if n < cutoff || n <= 2usize {
+        mulSchoolbook(dst, a, n, b, n)
+        return
+    }
+
+    half := n / 2usize
+    hiLen := n - half // hiLen == half or half + 1
+
+    aLo := a
+    aHi := a.add(half)
+    bLo := b
+    bHi := b.add(half)
+
+    // Partition scratch:
+    //   sA[0..hiLen+1], sB[0..hiLen+1], z1[0..2*(hiLen+1)], nextScratch[...]
+    sLen := hiLen + 1usize
+    sA := scratch
+    sB := sA.add(sLen)
+    z1 := sB.add(sLen)
+    nextScratch := z1.add(2usize * sLen)
+
+    // z0 = aLo * bLo -> dst[0..2*half]
+    mulKaratsuba(dst, aLo, bLo, half, nextScratch, cutoff)
+    // z2 = aHi * bHi -> dst[2*half..2*n]
+    mulKaratsuba(dst.add(2usize * half), aHi, bHi, hiLen, nextScratch, cutoff)
+
+    // sA = aLo + aHi (sLen limbs)
+    copyLimbs(sA, aHi, hiLen)
+    cA := addLimbs(sA, sA, aLo, half)
+    if hiLen > half {
+        p := sA.add(half).read().carryingAdd(0, cA)
+        sA.add(half).write(p.0)
+        cA = p.1
+    }
+    sA.add(hiLen).write(if cA { 1 } else { 0 })
+
+    // sB = bLo + bHi (sLen limbs)
+    copyLimbs(sB, bHi, hiLen)
+    cB := addLimbs(sB, sB, bLo, half)
+    if hiLen > half {
+        p := sB.add(half).read().carryingAdd(0, cB)
+        sB.add(half).write(p.0)
+        cB = p.1
+    }
+    sB.add(hiLen).write(if cB { 1 } else { 0 })
+
+    // z1 = sA * sB (2*sLen limbs)
+    mulKaratsuba(z1, sA, sB, sLen, nextScratch, cutoff)
+
+    // z1 -= z0 (2*half limbs)
+    bw0 := subLimbs(z1, z1, dst, 2usize * half)
+    if bw0 {
+        k := 2usize * half
+        while k < 2usize * sLen {
+            p := z1.add(k).read().borrowingSub(0, true)
+            z1.add(k).write(p.0)
+            if !p.1 { break }
+            k += 1usize
+        }
+    }
+
+    // z1 -= z2 (2*hiLen limbs)
+    bw2 := subLimbs(z1, z1, dst.add(2usize * half), 2usize * hiLen)
+    if bw2 {
+        k := 2usize * hiLen
+        while k < 2usize * sLen {
+            p := z1.add(k).read().borrowingSub(0, true)
+            z1.add(k).write(p.0)
+            if !p.1 { break }
+            k += 1usize
+        }
+    }
+
+    // dst[half..] += z1 (up to 2*n - half limbs; high limbs of z1 beyond 2*n - half are guaranteed 0)
+    addLen := 2usize * sLen
+    maxAdd := 2usize * n - half
+    if addLen > maxAdd {
+        addLen = maxAdd
+    }
+    cMid := addLimbs(dst.add(half), dst.add(half), z1, addLen)
+    if cMid {
+        k := half + addLen
+        while k < 2usize * n {
+            p := dst.add(k).read().carryingAdd(0, true)
+            dst.add(k).write(p.0)
+            if !p.1 { break }
+            k += 1usize
+        }
+    }
+}

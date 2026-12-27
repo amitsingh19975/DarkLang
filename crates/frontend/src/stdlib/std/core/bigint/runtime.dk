@@ -1,0 +1,137 @@
+//! Internal opaque-pointer compiler entrypoints (`private` / `fastcc`) for `legalize-wide-ints`.
+//!
+//! Each helper selects the target's native limb word (`u64` on 64-bit CPU, `u32` on GPU / 32-bit)
+//! via [`defaultLimbType`] and delegates to the `$$len`-specialized kernels in `std.core.bigint`.
+
+use std.core.base
+use std.core.bigint.div.{ sdivRemLimbs, udivRemLimbs }
+use std.core.bigint.limbs.{
+    addLimbs,
+    ashrLimbs,
+    bitAndLimbs,
+    bitNotLimbs,
+    bitOrLimbs,
+    bitXorLimbs,
+    cmpLimbs,
+    defaultLimbType,
+    lshrLimbs,
+    negLimbs,
+    shlLimbs,
+    subLimbs,
+}
+use std.core.bigint.mul.{ mulLimbs }
+use std.core.mem.{ sizeOf }
+use std.core.ptr.{ Ptr }
+use.syntax std.core.syntax
+
+@inline
+__dark_int_add_128 :: fn(dst: Ptr(u8), a: Ptr(u8), b: Ptr(u8)) -> bool {
+    W :: defaultLimbType()
+    N :: 128usize / (sizeOf(W) * 8usize)
+    return unsafe { addLimbs(dst.cast(W), a.cast(W), b.cast(W), N, 128usize) }
+}
+
+@inline
+__dark_int_add_256 :: fn(dst: Ptr(u8), a: Ptr(u8), b: Ptr(u8)) -> bool {
+    W :: defaultLimbType()
+    N :: 256usize / (sizeOf(W) * 8usize)
+    return unsafe { addLimbs(dst.cast(W), a.cast(W), b.cast(W), N, 256usize) }
+}
+
+__dark_int_add_n :: fn(dst: Ptr(u8), a: Ptr(u8), b: Ptr(u8), limbs: usize, bits: usize) -> bool {
+    W :: defaultLimbType()
+    return unsafe { addLimbs(dst.cast(W), a.cast(W), b.cast(W), limbs, bits) }
+}
+
+@inline
+__dark_int_sub_128 :: fn(dst: Ptr(u8), a: Ptr(u8), b: Ptr(u8)) -> bool {
+    W :: defaultLimbType()
+    N :: 128usize / (sizeOf(W) * 8usize)
+    return unsafe { subLimbs(dst.cast(W), a.cast(W), b.cast(W), N, 128usize) }
+}
+
+@inline
+__dark_int_sub_256 :: fn(dst: Ptr(u8), a: Ptr(u8), b: Ptr(u8)) -> bool {
+    W :: defaultLimbType()
+    N :: 256usize / (sizeOf(W) * 8usize)
+    return unsafe { subLimbs(dst.cast(W), a.cast(W), b.cast(W), N, 256usize) }
+}
+
+__dark_int_sub_n :: fn(dst: Ptr(u8), a: Ptr(u8), b: Ptr(u8), limbs: usize, bits: usize) -> bool {
+    W :: defaultLimbType()
+    return unsafe { subLimbs(dst.cast(W), a.cast(W), b.cast(W), limbs, bits) }
+}
+
+@inline
+__dark_int_mul_128 :: fn(dst: Ptr(u8), a: Ptr(u8), b: Ptr(u8)) {
+    W :: defaultLimbType()
+    N :: 128usize / (sizeOf(W) * 8usize)
+    unsafe { mulLimbs(dst.cast(W), a.cast(W), b.cast(W), N, 128usize) }
+}
+
+@inline
+__dark_int_mul_256 :: fn(dst: Ptr(u8), a: Ptr(u8), b: Ptr(u8)) {
+    W :: defaultLimbType()
+    N :: 256usize / (sizeOf(W) * 8usize)
+    unsafe { mulLimbs(dst.cast(W), a.cast(W), b.cast(W), N, 256usize) }
+}
+
+__dark_int_mul_n :: fn(dst: Ptr(u8), a: Ptr(u8), b: Ptr(u8), limbs: usize, bits: usize) {
+    W :: defaultLimbType()
+    unsafe { mulLimbs(dst.cast(W), a.cast(W), b.cast(W), limbs, bits) }
+}
+
+__dark_int_udivrem_n :: fn(q: Ptr(u8), r: Ptr(u8), a: Ptr(u8), b: Ptr(u8), scratch: Ptr(u8), limbs: usize) {
+    W :: defaultLimbType()
+    unsafe { udivRemLimbs(q.cast(W), r.cast(W), a.cast(W), b.cast(W), scratch.cast(W), limbs) }
+}
+
+__dark_int_sdivrem_n :: fn(q: Ptr(u8), r: Ptr(u8), a: Ptr(u8), b: Ptr(u8), scratch: Ptr(u8), limbs: usize, bits: usize) {
+    W :: defaultLimbType()
+    unsafe { sdivRemLimbs(q.cast(W), r.cast(W), a.cast(W), b.cast(W), scratch.cast(W), limbs, bits) }
+}
+
+__dark_int_shl_n :: fn(dst: Ptr(u8), a: Ptr(u8), shift: usize, limbs: usize, bits: usize) {
+    W :: defaultLimbType()
+    unsafe { shlLimbs(dst.cast(W), a.cast(W), shift, limbs, bits) }
+}
+
+__dark_int_lshr_n :: fn(dst: Ptr(u8), a: Ptr(u8), shift: usize, limbs: usize) {
+    W :: defaultLimbType()
+    unsafe { lshrLimbs(dst.cast(W), a.cast(W), shift, limbs) }
+}
+
+__dark_int_ashr_n :: fn(dst: Ptr(u8), a: Ptr(u8), shift: usize, limbs: usize, bits: usize) {
+    W :: defaultLimbType()
+    unsafe { ashrLimbs(dst.cast(W), a.cast(W), shift, limbs, bits) }
+}
+
+__dark_int_cmp_n :: fn(a: Ptr(u8), b: Ptr(u8), limbs: usize) -> i8 {
+    W :: defaultLimbType()
+    return unsafe { cmpLimbs(a.cast(W), b.cast(W), limbs) }
+}
+
+__dark_int_and_n :: fn(dst: Ptr(u8), a: Ptr(u8), b: Ptr(u8), limbs: usize) {
+    W :: defaultLimbType()
+    unsafe { bitAndLimbs(dst.cast(W), a.cast(W), b.cast(W), limbs) }
+}
+
+__dark_int_or_n :: fn(dst: Ptr(u8), a: Ptr(u8), b: Ptr(u8), limbs: usize) {
+    W :: defaultLimbType()
+    unsafe { bitOrLimbs(dst.cast(W), a.cast(W), b.cast(W), limbs) }
+}
+
+__dark_int_xor_n :: fn(dst: Ptr(u8), a: Ptr(u8), b: Ptr(u8), limbs: usize) {
+    W :: defaultLimbType()
+    unsafe { bitXorLimbs(dst.cast(W), a.cast(W), b.cast(W), limbs) }
+}
+
+__dark_int_not_n :: fn(dst: Ptr(u8), a: Ptr(u8), limbs: usize, bits: usize) {
+    W :: defaultLimbType()
+    unsafe { bitNotLimbs(dst.cast(W), a.cast(W), limbs, bits) }
+}
+
+__dark_int_neg_n :: fn(dst: Ptr(u8), a: Ptr(u8), limbs: usize, bits: usize) {
+    W :: defaultLimbType()
+    unsafe { negLimbs(dst.cast(W), a.cast(W), limbs, bits) }
+}

@@ -1,0 +1,335 @@
+//! Multi-precision division and remainder algorithms for [`std.core.bigint`].
+//!
+//! - 1-limb divisor: fast $O(n)$ [`udivRemBy1`]
+//! - Multi-limb divisor: Knuth Algorithm D ([`udivRemLimbs`])
+//! - Signed division & remainder: [`sdivRemLimbs`]
+//! - Extensible to Burnikel-Ziegler for very large runtime `BigInt`s.
+
+use std.core.assert.{ assert }
+use std.core.base
+use std.core.bigint.limbs.{ cmpLimbs, copyLimbs, lshrLimbs, maskTopLimb, negLimbs, significantLimbs, zeroLimbs }
+use std.core.mem.{ sizeOf }
+use std.core.ptr.{ Ptr }
+use std.core.range
+use.syntax std.core.syntax
+
+/// Fast single-limb unsigned division: `q[0..len] = a[0..len] / d`, returns remainder (`Word`).
+/// Uses a pure shift + mask fast path when `d` is a power of two. Safe when `q == a`.
+@inline
+@unsafe
+udivRemBy1 :: fn(
+    q: Ptr($Word),
+    a: Ptr(Word),
+    d: Word,
+    $$len: usize,
+) -> Word {
+    if d.isPowerOfTwo() {
+        rem := a.read() & (d -% 1)
+        sh := d.trailingZeros()
+        if sh == 0usize {
+            copyLimbs(q, a, len)
+        } else {
+            lshrLimbs(q, a, sh, len)
+        }
+        return rem
+    }
+    rem: Word = 0
+    for i in 0usize..len:-1 {
+        p := Word.wideningDiv(rem, a.add(i).read(), d)
+        q.add(i).write(p.0)
+        rem = p.1
+    }
+    return rem
+}
+
+/// General unsigned division with remainder: `q[0..len] = a[0..len] / b[0..len]`, `r[0..len] = a[0..len] % b[0..len]`.
+///
+/// Uses [`udivRemBy1`] when the divisor fits in one limb, and Knuth Algorithm D otherwise.
+/// `scratch` must have capacity at least `2 * len + 1` words.
+@inline
+@unsafe
+udivRemLimbs :: fn(
+    q: Ptr($Word),
+    r: Ptr(Word),
+    a: Ptr(Word),
+    b: Ptr(Word),
+    scratch: Ptr(Word),
+    $$len: usize,
+) {
+    zeroLimbs(q, len)
+    zeroLimbs(r, len)
+
+    bLen := significantLimbs(b, len)
+    assert(bLen > 0usize)
+
+    aLen := significantLimbs(a, len)
+    if aLen < bLen {
+        copyLimbs(r, a, len)
+        return
+    }
+    if bLen == 1usize {
+        rem := udivRemBy1(q, a, b.read(), aLen)
+        r.write(rem)
+        return
+    }
+    if aLen == bLen && cmpLimbs(a, b, aLen) < 0i8 {
+        copyLimbs(r, a, len)
+        return
+    }
+
+    // Power-of-two divisor fast path: pure shift + mask (zero Knuth D)
+    topB := b.add(bLen - 1usize).read()
+    if topB.isPowerOfTwo() {
+        allLowerZero := true
+        for i in 0usize..(bLen - 1usize) {
+            if b.add(i).read() != 0 {
+                allLowerZero = false
+                break
+            }
+        }
+        if allLowerZero {
+            wBits :: sizeOf(Word) * 8usize
+            totalShift := (bLen - 1usize) * wBits + topB.trailingZeros()
+            lshrLimbs(q, a, totalShift, aLen)
+            for i in 0usize..(bLen - 1usize) {
+                r.add(i).write(a.add(i).read())
+            }
+            lowBits := topB.trailingZeros()
+            if lowBits > 0usize {
+                r.add(bLen - 1usize).write(a.add(bLen - 1usize).read() & (topB -% 1))
+            }
+            return
+        }
+    }
+
+    // Knuth Algorithm D (TAOCP Vol. 2, 4.3.1):
+    // u lives in scratch[0 .. aLen + 1], v lives in scratch[aLen + 1 .. aLen + 1 + bLen]
+    wBits :: sizeOf(Word) * 8usize
+    u := scratch
+    v := scratch.add(aLen + 1usize)
+
+    // D1: Normalize so MSB of v[bLen - 1] is 1
+    s := b.add(bLen - 1usize).read().leadingZeros()
+    if s == 0usize {
+        for i in 0usize..aLen { u.add(i).write(a.add(i).read()) }
+        u.add(aLen).write(0)
+        for i in 0usize..bLen { v.add(i).write(b.add(i).read()) }
+    } else {
+        bs := s.to(Word)
+        rbs := (wBits - s).to(Word)
+        u.add(aLen).write(a.add(aLen - 1usize).read() >> rbs)
+        for i in 1usize..aLen:-1 {
+            u.add(i).write((a.add(i).read() << bs) | (a.add(i - 1usize).read() >> rbs))
+        }
+        u.write(a.read() << bs)
+
+        for j in 1usize..bLen:-1 {
+            v.add(j).write((b.add(j).read() << bs) | (b.add(j - 1usize).read() >> rbs))
+        }
+        v.write(b.read() << bs)
+    }
+
+    vn1 := v.add(bLen - 1usize).read()
+    vn2 := v.add(bLen - 2usize).read()
+    maxWord :: Word.MAX
+
+    // D2..D7: Main quotient digit loop from j = aLen - bLen down to 0
+    for j in 0usize..(aLen - bLen + 1usize):-1 {
+        ujn := u.add(j + bLen).read()
+        ujn1 := u.add(j + bLen - 1usize).read()
+        ujn2 := u.add(j + bLen - 2usize).read()
+
+        // D3: Estimate qhat = floor((u[j+n]*B + u[j+n-1]) / v[n-1])
+        qhat: Word = 0
+        rhat: Word = 0
+        if ujn >= vn1 {
+            qhat = maxWord
+            rp := ujn1.carryingAdd(vn1, false)
+            rhat = rp.0
+            if !rp.1 {
+                while true {
+                    pp := qhat.wideningMul(vn2)
+                    if pp.1 < rhat || (pp.1 == rhat && pp.0 <= ujn2) {
+                        break
+                    }
+                    qhat = qhat -% 1
+                    rn := rhat.carryingAdd(vn1, false)
+                    rhat = rn.0
+                    if rn.1 { break }
+                }
+            }
+        } else {
+            qr := Word.wideningDiv(ujn, ujn1, vn1)
+            qhat = qr.0
+            rhat = qr.1
+            while true {
+                pp := qhat.wideningMul(vn2)
+                if pp.1 < rhat || (pp.1 == rhat && pp.0 <= ujn2) {
+                    break
+                }
+                qhat = qhat -% 1
+                rn := rhat.carryingAdd(vn1, false)
+                rhat = rn.0
+                if rn.1 { break }
+            }
+        }
+
+        // D4: Multiply and subtract u[j..j+bLen] -= qhat * v[0..bLen]
+        mulCarry: Word = 0
+        subBorrow := false
+        for i in 0usize..bLen {
+            mp := qhat.carryingMul(v.add(i).read(), mulCarry)
+            sp := u.add(j + i).read().borrowingSub(mp.0, subBorrow)
+            u.add(j + i).write(sp.0)
+            mulCarry = mp.1
+            subBorrow = sp.1
+        }
+        tp := u.add(j + bLen).read().borrowingSub(mulCarry, subBorrow)
+        u.add(j + bLen).write(tp.0)
+
+        // D5..D6: If subtracted too much (tp.1), decrement qhat and add v back
+        if tp.1 {
+            qhat = qhat -% 1
+            addCarry := false
+            for i in 0usize..bLen {
+                ap := u.add(j + i).read().carryingAdd(v.add(i).read(), addCarry)
+                u.add(j + i).write(ap.0)
+                addCarry = ap.1
+            }
+            u.add(j + bLen).write(u.add(j + bLen).read() +% (if addCarry { 1 } else { 0 }))
+        }
+        q.add(j).write(qhat)
+    }
+
+    // D8: Unnormalize remainder u[0..bLen] >> s -> r[0..bLen]
+    if s == 0usize {
+        for i in 0usize..bLen { r.add(i).write(u.add(i).read()) }
+    } else {
+        bs := s.to(Word)
+        lbs := (wBits - s).to(Word)
+        for i in 0usize..(bLen - 1usize) {
+            r.add(i).write((u.add(i).read() >> bs) | (u.add(i + 1usize).read() << lbs))
+        }
+        r.add(bLen - 1usize).write(u.add(bLen - 1usize).read() >> bs)
+    }
+}
+
+/// Signed two's-complement division with remainder (truncating toward zero, remainder has sign of `a`).
+/// `scratch` must have capacity at least `4 * len + 1` words.
+@inline
+@unsafe
+sdivRemLimbs :: fn(
+    q: Ptr($Word),
+    r: Ptr(Word),
+    a: Ptr(Word),
+    b: Ptr(Word),
+    scratch: Ptr(Word),
+    $$len: usize,
+    $$bits: usize = 0,
+) {
+    wBits :: sizeOf(Word) * 8usize
+    totalBits := if bits != 0usize { bits } else { len * wBits }
+    signBitIdx := (totalBits - 1usize) % wBits
+
+    aNeg := ((a.add(len - 1usize).read() >> signBitIdx.to(Word)) & 1) != 0
+    bNeg := ((b.add(len - 1usize).read() >> signBitIdx.to(Word)) & 1) != 0
+
+    absA := scratch
+    absB := scratch.add(len)
+    divScratch := scratch.add(2usize * len)
+
+    if aNeg {
+        negLimbs(absA, a, len, bits)
+    } else {
+        copyLimbs(absA, a, len)
+        maskTopLimb(absA, len, bits)
+    }
+    if bNeg {
+        negLimbs(absB, b, len, bits)
+    } else {
+        copyLimbs(absB, b, len)
+        maskTopLimb(absB, len, bits)
+    }
+
+    udivRemLimbs(q, r, absA, absB, divScratch, len)
+
+    if (aNeg && !bNeg) || (!aNeg && bNeg) {
+        negLimbs(q, q, len, bits)
+    }
+    if aNeg {
+        negLimbs(r, r, len, bits)
+    }
+}
+
+// =====================================================================================================================
+// MARK: Exact division by 3 (GMP `mpn_divexact_by3c`) & odd constants (for Toom-Cook interpolation)
+// =====================================================================================================================
+
+/// GMP-style exact division by 3: `dst[0..len] = a[0..len] / 3` using the modular inverse of 3
+/// modulo `2^W` (`0xAAAA...AAAB`), with zero division or widening-multiply instructions.
+///
+/// Safe when `dst == a`. Returns the final borrow (`0` iff `a` was exactly divisible by 3;
+/// when non-zero, `3 * dst == a + borrow * 2^(len * W)`).
+@inline
+@unsafe
+divExactBy3Limbs :: fn(
+    dst: Ptr($Word),
+    a: Ptr(Word),
+    $$len: usize,
+) -> Word {
+    third :: Word.MAX / 3
+    twoThirds :: third * 2
+    inv3 :: twoThirds + 1
+
+    borrow: Word = 0
+    for i in 0usize..len {
+        ai := a.add(i).read()
+        s := ai -% borrow
+        b1: Word = if ai < borrow { 1 } else { 0 }
+        q := s *% inv3
+        dst.add(i).write(q)
+        k0: Word = if q > third { 1 } else { 0 }
+        k1: Word = if q > twoThirds { 1 } else { 0 }
+        borrow = b1 +% k0 +% k1
+    }
+    return borrow
+}
+
+/// Computes the modular multiplicative inverse of an odd `Word` `d` modulo `2^W`
+/// via Hensel / Newton-Raphson lifting (`d * inv == 1 mod 2^W`).
+@inline
+modInverseOdd :: fn(d: $Word) -> Word {
+    // Initial 3-bit inverse `(3 * d) ^ 2` doubles precision each step: 3 -> 6 -> 12 -> 24 -> 48 -> 96 bits.
+    two :: (2).to(Word)
+    iters :: #if sizeOf(Word) > 4usize { 5u32 } else { 4u32 }
+    inv := (3 *% d) ^ two
+    for _ in 0u32..iters with .{ unroll = .some(iters) } {
+        inv = inv *% (two -% (d *% inv))
+    }
+    return inv
+}
+
+/// Exact division by any odd single-limb divisor `d` (e.g. 5, 7, 15, 45 for Toom-Cook):
+/// `dst[0..len] = a[0..len] / d` using Hensel lifting (`modInverseOdd`).
+///
+/// Safe when `dst == a`. Returns the final borrow (`0` iff `a` was exactly divisible by `d`).
+@inline
+@unsafe
+divExactByOddLimbs :: fn(
+    dst: Ptr($Word),
+    a: Ptr(Word),
+    d: Word,
+    $$len: usize,
+) -> Word {
+    inv := modInverseOdd(d)
+    borrow: Word = 0
+    for i in 0usize..len {
+        ai := a.add(i).read()
+        p := ai.borrowingSub(borrow, false)
+        q := p.0 *% inv
+        dst.add(i).write(q)
+        hi := q.wideningMul(d).1
+        borrow = hi +% (if p.1 { 1 } else { 0 })
+    }
+    return borrow
+}
