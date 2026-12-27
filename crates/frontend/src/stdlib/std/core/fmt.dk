@@ -9,9 +9,10 @@
 use .array.{ FixedArray }
 use .ascii.{ hexDigitLower, hexDigitUpper }
 use .base
+bigint :: use .bigint
 use .char.{ char }
 use .dyn.{ Dyn }
-use .mem.{ copyNonOverlapping, fill }
+use .mem.{ copyNonOverlapping, fill, sizeOf, zeroed }
 use .option.{ Option }
 use .ptr.{ Ptr }
 use .range
@@ -835,120 +836,75 @@ formatSignedOrUnsigned64 :: fn(mag: u64, isNeg: bool, w: inout Dyn(Writer), f: F
     writeNumericPadded(inout w, sign, prefix, digits, f)
 }
 
+/// Formats any scalar integer wider than 64 bits (`u128`, `i128`, `u256`, `u512`, ...)
+/// via [`std.core.bigint.radix.limbsToRadix`] (O(n) power-of-2 bit extraction, chunked
+/// Möller–Granlund `udivRemBy1`, or divide-and-conquer for large widths).
 @private(file)
-formatSignedOrUnsigned128 :: fn(mag: u128, isNeg: bool, w: inout Dyn(Writer), f: Format) {
-    // Max length for u128: 128 binary digits + 31 separators = 159 bytes -> 192-byte stack buffer
-    buf: [192]u8 = _
-    u := unsafe { Slice(u8).fromRaw(Ptr.of(buf).cast(u8), 192usize) }
-    pos: usize = 192
-    v := mag
+formatWideInt :: fn($T: type, value: T, w: inout Dyn(Writer), f: Format) where Integer(T) && T.Info.lanes == 1 && T.Info.bits > 64 {
+    W :: bigint.defaultLimbType()
+    wBits :: sizeOf(W) * 8usize
+    K :: bigint.limbsForBits(T.Info.bits, W)
+    MaxDigits :: T.Info.bits + 2usize
+    ScratchLen :: bigint.radixToRadixScratchLen(K, W)
 
-    match f.style {
-        .hex => {
-            if v == 0u128 {
-                pos = pos -% 1
-                u[pos] = '0'
-            } else {
-                group: usize = 0
-                while v > 0u128 {
-                    if f.thousands && group == 4 {
-                        pos = pos -% 1
-                        u[pos] = ','
-                        group = 0
-                    }
-                    pos = pos -% 1
-                    u[pos] = hexDigitLower((v & 0xFu128).to(u8, .wrap))
-                    v = v >>% 4u128
-                    group = group +% 1
-                }
-            }
-        }
-        .upperHex => {
-            if v == 0u128 {
-                pos = pos -% 1
-                u[pos] = '0'
-            } else {
-                group: usize = 0
-                while v > 0u128 {
-                    if f.thousands && group == 4 {
-                        pos = pos -% 1
-                        u[pos] = ','
-                        group = 0
-                    }
-                    pos = pos -% 1
-                    u[pos] = hexDigitUpper((v & 0xFu128).to(u8, .wrap))
-                    v = v >>% 4u128
-                    group = group +% 1
-                }
-            }
-        }
-        .binary => {
-            if v == 0u128 {
-                pos = pos -% 1
-                u[pos] = '0'
-            } else {
-                group: usize = 0
-                while v > 0u128 {
-                    if f.thousands && group == 4 {
-                        pos = pos -% 1
-                        u[pos] = ','
-                        group = 0
-                    }
-                    pos = pos -% 1
-                    u[pos] = 48u8 +% (v & 1u128).to(u8, .wrap)
-                    v = v >>% 1u128
-                    group = group +% 1
-                }
-            }
-        }
-        .octal => {
-            if v == 0u128 {
-                pos = pos -% 1
-                u[pos] = '0'
-            } else {
-                group: usize = 0
-                while v > 0u128 {
-                    if f.thousands && group == 3 {
-                        pos = pos -% 1
-                        u[pos] = ','
-                        group = 0
-                    }
-                    pos = pos -% 1
-                    u[pos] = 48u8 +% (v & 7u128).to(u8, .wrap)
-                    v = v >>% 3u128
-                    group = group +% 1
-                }
-            }
-        }
-        _ => {
-            if v == 0u128 {
-                pos = pos -% 1
-                u[pos] = '0'
-            } else {
-                group: usize = 0
-                while v > 0u128 {
-                    if f.thousands && group == 3 {
-                        pos = pos -% 1
-                        u[pos] = ','
-                        group = 0
-                    }
-                    q := v / 10u128
-                    rem := (v -% (q *% 10u128)).to(u8, .wrap)
-                    pos = pos -% 1
-                    u[pos] = 48u8 +% rem
-                    v = q
-                    group = group +% 1
-                }
+    isNonDecimal := f.style == .hex || f.style == .upperHex || f.style == .binary || f.style == .octal
+    base: u32 = match f.style {
+        .hex | .upperHex => 16u32,
+        .binary => 2u32,
+        .octal => 8u32,
+        _ => 10u32,
+    }
+    upper := f.style == .upperHex
+
+    limbs := unsafe { zeroed([K]W) }
+    unsafe {
+        limbs.asPtr().cast(T).write(value)
+        bigint.maskTopLimb(limbs.asPtr(), K, T.Info.bits)
+    }
+
+    isNeg := false
+    #if T.Info.flags.signed {
+        if !isNonDecimal {
+            signShift :: ((T.Info.bits - 1usize) % wBits).to(W)
+            if ((limbs[K - 1usize] >> signShift) & 1) != 0 {
+                isNeg = true
+                unsafe { bigint.negLimbs(limbs.asPtr(), limbs.asPtr(), K, T.Info.bits) }
             }
         }
     }
 
-    full := u
-    digits := unsafe { full.sliceUnchecked(pos, 192) }
-    isNonDecimal := f.style == .hex || f.style == .upperHex || f.style == .binary || f.style == .octal
+    rawBuf := unsafe { zeroed([MaxDigits]u8) }
+    scratch := unsafe { zeroed([ScratchLen]W) }
+    nDigits := unsafe { bigint.limbsToRadix(rawBuf.asPtr(), limbs.asPtr(), K, base, upper, scratch.asPtr()) }
+
     sign := if isNonDecimal { Slice(u8).empty() } else { signSlice(isNeg, f.sign) }
     prefix := radixPrefix(f.style, f.alternate)
-    writeNumericPadded(inout w, sign, prefix, digits, f)
+
+    if !f.thousands || nDigits <= 3usize {
+        digits := unsafe { Slice(u8).fromRaw(rawBuf.asPtr(), nDigits) }
+        writeNumericPadded(inout w, sign, prefix, digits, f)
+    } else {
+        groupSize: usize = match f.style {
+            .hex | .upperHex | .binary => 4usize,
+            _ => 3usize,
+        }
+        GroupedMax :: MaxDigits + (MaxDigits / 3usize) + 2usize
+        gBuf := unsafe { zeroed([GroupedMax]u8) }
+        gPos: usize = GroupedMax
+        group: usize = 0usize
+        for i in 0usize..nDigits:-1 {
+            if group == groupSize {
+                gPos = gPos - 1usize
+                gBuf[gPos] = b','
+                group = 0usize
+            }
+            gPos = gPos - 1usize
+            gBuf[gPos] = rawBuf[i]
+            group = group +% 1usize
+        }
+        digits := unsafe { Slice(u8).fromRaw(gBuf.asPtr().add(gPos), GroupedMax - gPos) }
+        writeNumericPadded(inout w, sign, prefix, digits, f)
+    }
 }
 
 extend $T: Display where Integer(T) && T.Info.lanes == 1 && !T.Info.flags.scalable {
@@ -971,20 +927,7 @@ extend $T: Display where Integer(T) && T.Info.lanes == 1 && !T.Info.flags.scalab
                 formatSignedOrUnsigned64(self.to(u64, .wrap), false, inout w, f)
             }
         } else {
-            #if T.Info.flags.signed {
-                if isNonDecimal {
-                    rawBits := self.to(UnsignedOf(T), .wrap).to(u128)
-                    formatSignedOrUnsigned128(rawBits, false, inout w, f)
-                } else if self < 0 {
-                    u := self.to(UnsignedOf(T), .wrap)
-                    mag := (0 -% u).to(u128)
-                    formatSignedOrUnsigned128(mag, true, inout w, f)
-                } else {
-                    formatSignedOrUnsigned128(self.to(u128, .wrap), false, inout w, f)
-                }
-            } else {
-                formatSignedOrUnsigned128(self.to(u128, .wrap), false, inout w, f)
-            }
+            formatWideInt(T, self, inout w, f)
         }
     }
 }

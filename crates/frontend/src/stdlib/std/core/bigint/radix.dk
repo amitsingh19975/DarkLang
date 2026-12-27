@@ -1,0 +1,831 @@
+//! Fast freestanding base conversion (`2..=36`) for [`std.core.bigint`]:
+//! - **Power-of-2 bases (`2, 4, 8, 16, 32`)**: $O(n)$ direct bit extraction/packing with zero
+//!   multiplications or divisions.
+//! - **Small/medium integers**: chunked single-limb base-$B^k$ conversion using Möller–Granlund
+//!   reciprocal [`udivRemBy1`] (formatting) and single-limb `mulAdd1Limb` (parsing) — 19 digits per
+//!   limb pass on `u64` (9 on `u32`).
+//! - **Large integers**: GMP-style divide-and-conquer ($O(M(n) \log n)$) with a single precomputed
+//!   squaring power table $P_k = (B^d)^{2^k}$ backed by Karatsuba / Toom-3 / NTT multiplication
+//!   and Knuth D / Burnikel–Ziegler division.
+
+use std.core.base
+use std.core.bigint.div.{ udivRemBy1, udivRemLimbs }
+use std.core.bigint.div_bz.{ burnikelZieglerScratchLen, udivRemBurnikelZiegler }
+use std.core.bigint.limbs.{
+    burnikelZieglerCutoff,
+    cmpLimbs,
+    copyLimbs,
+    karatsubaCutoff,
+    nttCutoff,
+    significantLimbs,
+    toom3Cutoff,
+    zeroLimbs,
+}
+use std.core.bigint.mul.{ karatsubaScratchLen, mulKaratsuba, mulSchoolbook }
+use std.core.bigint.ntt.{ mulNtt, nttScratchLen }
+use std.core.bigint.toom3.{ mulToom3, toom3ScratchLen }
+use std.core.compiler.{ info }
+use std.core.mem.{ sizeOf, zeroed }
+use std.core.ptr.{ Ptr }
+use std.core.range
+use.syntax std.core.syntax
+
+// =====================================================================================================================
+// MARK: Cutoffs, digit helpers & chunk sizing
+// =====================================================================================================================
+
+/// Limb-count threshold where formatting switches from chunked `udivRemBy1` to divide-and-conquer.
+@inline(.always)
+dcToRadixCutoff :: fn() -> usize {
+    #if info().target.isGpu() {
+        return 16usize
+    } else {
+        return 32usize
+    }
+}
+
+/// Chunk-count threshold where parsing switches from chunked `mulAdd1Limb` to divide-and-conquer.
+@inline(.always)
+dcFromRadixCutoff :: fn() -> usize {
+    #if info().target.isGpu() {
+        return 16usize
+    } else {
+        return 32usize
+    }
+}
+
+/// Encodes a digit value `0..36` as an ASCII byte (`'0'..'9'`, `'a'..'z'` or `'A'..'Z'`).
+@inline(.always)
+digitToAscii :: fn(d: u32, upper: bool) -> u8 {
+    if d < 10u32 {
+        return (b'0'.to(u32) +% d).to(u8)
+    }
+    baseChar := if upper { b'A'.to(u32) } else { b'a'.to(u32) }
+    return (baseChar +% (d -% 10u32)).to(u8)
+}
+
+/// Decodes an ASCII byte into a digit value `0..base`, or `u32.MAX` if invalid.
+@inline(.always)
+asciiToDigit :: fn(c: u8, base: u32) -> u32 {
+    v: u32 = if c >= b'0' && c <= b'9' {
+        (c -% b'0').to(u32)
+    } else if c >= b'a' && c <= b'z' {
+        (c -% b'a').to(u32) +% 10u32
+    } else if c >= b'A' && c <= b'Z' {
+        (c -% b'A').to(u32) +% 10u32
+    } else {
+        u32.MAX
+    }
+    return if v < base { v } else { u32.MAX }
+}
+
+/// Returns `(bigBase, digitsPerLimb)` where `bigBase = base^digitsPerLimb` is the largest power
+/// of `base` that fits in `Word` (for `base` in `2..=36`).
+@inline
+radixChunkInfo :: fn(base: u32, $Word: type) -> (Word, usize) {
+    baseW := base.to(Word)
+    maxDiv := Word.MAX / baseW
+    bigBase: Word = baseW
+    digits: usize = 1usize
+    while bigBase <= maxDiv {
+        bigBase = bigBase *% baseW
+        digits = digits +% 1usize
+    }
+    return (bigBase, digits)
+}
+
+/// Safe upper bound on the number of digits needed to format a `limbLen`-limb `Word` integer in `base` (`2..=36`).
+@inline
+radixMaxDigits :: fn(limbLen: usize, base: u32, $Word: type) -> usize {
+    if limbLen == 0usize {
+        return 1usize
+    }
+    wBits :: sizeOf(Word) * 8usize
+    if base.isPowerOfTwo() {
+        bpd := base.trailingZeros().to(usize)
+        return (limbLen * wBits + bpd - 1usize) / bpd
+    }
+    // `bitsPerDigit` lower bound: floor(log2(base)) >= 1
+    floorLog2 := (31u32 -% base.leadingZeros().to(u32)).to(usize)
+    return (limbLen * wBits + floorLog2 - 1usize) / floorLog2 + 1usize
+}
+
+/// Safe upper bound on the number of `Word` limbs needed to hold `nDigits` digits in `base` (`2..=36`).
+@inline
+radixMaxLimbs :: fn(nDigits: usize, base: u32, $Word: type) -> usize {
+    if nDigits == 0usize {
+        return 0usize
+    }
+    wBits :: sizeOf(Word) * 8usize
+    if base.isPowerOfTwo() {
+        bpd := base.trailingZeros().to(usize)
+        return (nDigits * bpd + wBits - 1usize) / wBits
+    }
+    // `ceil(log2(base))` upper bound: <= 6 for base <= 36
+    ceilLog2 := (32u32 -% (base -% 1u32).leadingZeros().to(u32)).to(usize)
+    return (nDigits * ceilLog2 + wBits - 1usize) / wBits + 1usize
+}
+
+/// Scratch words required by [`limbsToRadix`] for an `aLen`-limb `Word` integer.
+@inline
+radixToRadixScratchLen :: fn(aLen: usize, $Word: type) -> usize {
+    if aLen < dcToRadixCutoff() {
+        return aLen + 4usize
+    }
+    // Power table (~2*aLen) + recursive q/r stack (~4*aLen) + division/mul scratch
+    bz := burnikelZieglerScratchLen(aLen, aLen, burnikelZieglerCutoff())
+    k := karatsubaScratchLen(aLen)
+    t3 := toom3ScratchLen(aLen)
+    nt := nttScratchLen(aLen, aLen, Word)
+    m := if nt > t3 { nt } else { t3 }
+    m2 := if m > k { m } else { k }
+    d := if bz > 4usize * aLen + 8usize { bz } else { 4usize * aLen + 8usize }
+    return 8usize * aLen + m2 + d + 64usize
+}
+
+/// Scratch words required by [`limbsFromRadix`] for parsing into a `maxLimbs`-limb `Word` integer.
+@inline
+radixFromRadixScratchLen :: fn(maxLimbs: usize, $Word: type) -> usize {
+    if maxLimbs < dcFromRadixCutoff() {
+        return 4usize
+    }
+    k := karatsubaScratchLen(maxLimbs)
+    t3 := toom3ScratchLen(maxLimbs)
+    nt := nttScratchLen(maxLimbs, maxLimbs, Word)
+    m := if nt > t3 { nt } else { t3 }
+    m2 := if m > k { m } else { k }
+    return 8usize * maxLimbs + m2 + 64usize
+}
+
+// =====================================================================================================================
+// MARK: Internal single-limb multiply-add & fast full multiply / divide dispatchers
+// =====================================================================================================================
+
+/// Multiplies `dst[0..len]` by `mul` and adds `add`, returning the carry-out `Word`.
+@inline
+@unsafe
+mulAdd1Limb :: fn(dst: Ptr($Word), len: usize, mul: Word, add: Word) -> Word {
+    carry := add
+    for i in 0usize..len {
+        p := dst.add(i).read().carryingMul(mul, carry)
+        dst.add(i).write(p.0)
+        carry = p.1
+    }
+    return carry
+}
+
+/// Full-width multiplication helper for divide-and-conquer radix conversion.
+@private(file)
+@unsafe
+mulFull :: fn(
+    dst: Ptr($Word),
+    a: Ptr(Word),
+    aLen: usize,
+    b: Ptr(Word),
+    bLen: usize,
+    scratch: Ptr(Word),
+) {
+    if aLen == 0usize || bLen == 0usize {
+        zeroLimbs(dst, aLen + bLen)
+        return
+    }
+    if aLen >= nttCutoff() && bLen >= nttCutoff() {
+        mulNtt(dst, a, aLen, b, bLen, scratch)
+    } else if aLen == bLen && aLen >= toom3Cutoff() {
+        mulToom3(dst, a, b, aLen, scratch, karatsubaCutoff(), toom3Cutoff())
+    } else if aLen == bLen && aLen >= karatsubaCutoff() {
+        mulKaratsuba(dst, a, b, aLen, scratch, karatsubaCutoff())
+    } else {
+        mulSchoolbook(dst, a, aLen, b, bLen)
+    }
+}
+
+/// Builds the squaring power table `P[0] = bigBase`, `P[k] = P[k-1]^2` for `k = 1..=maxLevel`
+/// inside `powBuf`, recording each power's offset in `powOffs[k]` and trimmed limb length in `powLens[k]`.
+/// Returns total words consumed in `powBuf`.
+@private(file)
+@unsafe
+buildPowerTable :: fn(
+    powBuf: Ptr($Word),
+    powOffs: Ptr(usize),
+    powLens: Ptr(usize),
+    bigBase: Word,
+    maxLevel: usize,
+    mulScratch: Ptr(Word),
+) -> usize {
+    powBuf.write(bigBase)
+    powOffs.write(0usize)
+    powLens.write(1usize)
+    used: usize = 1usize
+    for lv in 1usize..(maxLevel + 1usize) {
+        prevOff := powOffs.add(lv - 1usize).read()
+        prevLen := powLens.add(lv - 1usize).read()
+        prevPtr := powBuf.add(prevOff)
+        curPtr := powBuf.add(used)
+        mulFull(curPtr, prevPtr, prevLen, prevPtr, prevLen, mulScratch)
+        curLen := significantLimbs(curPtr, 2usize * prevLen)
+        powOffs.add(lv).write(used)
+        powLens.add(lv).write(curLen)
+        used = used +% curLen
+    }
+    return used
+}
+
+// =====================================================================================================================
+// MARK: Power-of-2 fast paths (O(n) bit extraction / packing)
+// =====================================================================================================================
+
+/// Formats `a[0..aLen]` in a power-of-2 base (`2, 4, 8, 16, 32`) directly by bit extraction.
+@private(file)
+@unsafe
+limbsToPow2Radix :: fn(
+    out: Ptr(u8),
+    a: Ptr($Word),
+    aLen: usize,
+    base: u32,
+    upper: bool,
+) -> usize {
+    sig := significantLimbs(a, aLen)
+    if sig == 0usize {
+        out.write(b'0')
+        return 1usize
+    }
+    wBits :: sizeOf(Word) * 8usize
+    bpd := base.trailingZeros().to(usize)
+    mask := (base -% 1u32).to(Word)
+    top := a.add(sig - 1usize).read()
+    topBits := wBits - top.leadingZeros()
+    totalBits := (sig - 1usize) * wBits + topBits
+    nDigits := (totalBits + bpd - 1usize) / bpd
+
+    for d in 0usize..nDigits {
+        bitPos := d * bpd
+        limbIdx := bitPos / wBits
+        bitOff := bitPos % wBits
+        val := a.add(limbIdx).read() >> bitOff.to(Word)
+        if bitOff + bpd > wBits && limbIdx + 1usize < sig {
+            val = val | (a.add(limbIdx + 1usize).read() << (wBits - bitOff).to(Word))
+        }
+        digit := (val & mask).to(u32)
+        out.add(nDigits - 1usize - d).write(digitToAscii(digit, upper))
+    }
+    return nDigits
+}
+
+/// Parses `digits[0..nDigits]` in a power-of-2 base (`2, 4, 8, 16, 32`) directly by bit packing.
+/// Returns `(writtenLimbs, ok)`.
+@private(file)
+@unsafe
+limbsFromPow2Radix :: fn(
+    dst: Ptr($Word),
+    dstCap: usize,
+    digits: Ptr(u8),
+    nDigits: usize,
+    base: u32,
+) -> (usize, bool) {
+    if nDigits == 0usize {
+        return (0usize, false)
+    }
+    // Validate leading zeros and skip them
+    start: usize = 0usize
+    while start < nDigits {
+        dv := asciiToDigit(digits.add(start).read(), base)
+        if dv == u32.MAX {
+            return (0usize, false)
+        }
+        if dv != 0u32 {
+            break
+        }
+        start = start +% 1usize
+    }
+    if start == nDigits {
+        return (0usize, true)
+    }
+    remDigits := nDigits - start
+    wBits :: sizeOf(Word) * 8usize
+    bpd := base.trailingZeros().to(usize)
+    // Check capacity (top digit may have fewer than bpd significant bits)
+    firstDv := asciiToDigit(digits.add(start).read(), base)
+    firstBits := (32u32 -% firstDv.leadingZeros().to(u32)).to(usize)
+    totalBits := (remDigits - 1usize) * bpd + firstBits
+    reqLimbs := (totalBits + wBits - 1usize) / wBits
+    if reqLimbs > dstCap {
+        return (0usize, false)
+    }
+    zeroLimbs(dst, reqLimbs)
+
+    for d in 0usize..remDigits {
+        dv := asciiToDigit(digits.add(nDigits - 1usize - d).read(), base)
+        if dv == u32.MAX {
+            return (0usize, false)
+        }
+        bitPos := d * bpd
+        limbIdx := bitPos / wBits
+        bitOff := bitPos % wBits
+        w := dv.to(Word)
+        dst.add(limbIdx).write(dst.add(limbIdx).read() | (w << bitOff.to(Word)))
+        if bitOff + bpd > wBits && limbIdx + 1usize < reqLimbs {
+            dst.add(limbIdx + 1usize).write(dst.add(limbIdx + 1usize).read() | (w >> (wBits - bitOff).to(Word)))
+        }
+    }
+    return (significantLimbs(dst, reqLimbs), true)
+}
+
+// =====================================================================================================================
+// MARK: Chunked base-B^k formatting & divide-and-conquer formatting
+// =====================================================================================================================
+
+/// Base-case formatting: extracts `digitsPerLimb` digits per `udivRemBy1` pass into `out`.
+/// If `padDigits > 0`, left-pads with `'0'` to exactly `padDigits` bytes.
+/// `work` must have capacity `>= aLen`.
+@private(file)
+@unsafe
+limbsToRadixBase :: fn(
+    out: Ptr(u8),
+    a: Ptr($Word),
+    aLen: usize,
+    base: u32,
+    bigBase: Word,
+    digitsPerLimb: usize,
+    upper: bool,
+    padDigits: usize,
+    work: Ptr(Word),
+) -> usize {
+    sig := significantLimbs(a, aLen)
+    if sig == 0usize {
+        if padDigits == 0usize {
+            out.write(b'0')
+            return 1usize
+        }
+        for i in 0usize..padDigits {
+            out.add(i).write(b'0')
+        }
+        return padDigits
+    }
+
+    copyLimbs(work, a, sig)
+    wLen := sig
+    baseW := base.to(Word)
+    count: usize = 0usize
+
+    // Write digits in reverse into `out[0..count]`, then reverse in place.
+    while wLen > 1usize {
+        rem := udivRemBy1(work, work, bigBase, wLen)
+        while wLen > 0usize && work.add(wLen - 1usize).read() == 0 {
+            wLen = wLen - 1usize
+        }
+        // Emit exactly `digitsPerLimb` digits for this chunk
+        v := rem
+        for _ in 0usize..digitsPerLimb {
+            d := (v % baseW).to(u32)
+            v = v / baseW
+            out.add(count).write(digitToAscii(d, upper))
+            count = count +% 1usize
+        }
+    }
+    if wLen == 1usize {
+        v := work.read()
+        while v != 0 {
+            d := (v % baseW).to(u32)
+            v = v / baseW
+            out.add(count).write(digitToAscii(d, upper))
+            count = count +% 1usize
+        }
+    }
+    while count < padDigits {
+        out.add(count).write(b'0')
+        count = count +% 1usize
+    }
+
+    // Reverse `out[0..count]` in place
+    lo: usize = 0usize
+    hi: usize = count - 1usize
+    while lo < hi {
+        tmp := out.add(lo).read()
+        out.add(lo).write(out.add(hi).read())
+        out.add(hi).write(tmp)
+        lo = lo +% 1usize
+        hi = hi - 1usize
+    }
+    return count
+}
+
+/// Recursive divide-and-conquer formatting using precomputed power table `P[k] = bigBase^(2^k)`.
+@private(file)
+@unsafe
+limbsToRadixDcRec :: fn(
+    out: Ptr(u8),
+    a: Ptr($Word),
+    aLen: usize,
+    maxLevel: usize,
+    padDigits: usize,
+    powBuf: Ptr(Word),
+    powOffs: Ptr(usize),
+    powLens: Ptr(usize),
+    base: u32,
+    bigBase: Word,
+    digitsPerLimb: usize,
+    upper: bool,
+    cutoff: usize,
+    scratch: Ptr(Word),
+) -> usize {
+    sig := significantLimbs(a, aLen)
+    if sig == 0usize {
+        if padDigits == 0usize {
+            out.write(b'0')
+            return 1usize
+        }
+        for i in 0usize..padDigits {
+            out.add(i).write(b'0')
+        }
+        return padDigits
+    }
+    if sig < cutoff {
+        return limbsToRadixBase(out, a, sig, base, bigBase, digitsPerLimb, upper, padDigits, scratch)
+    }
+
+    // Find largest level `lv <= maxLevel` such that `P[lv]` splits `a` roughly in half (`powLen <= sig / 2`, or largest `P[lv] < a`)
+    targetLen := (sig + 1usize) / 2usize
+    lv: usize = maxLevel
+    found := false
+    while true {
+        pLen := powLens.add(lv).read()
+        if pLen <= targetLen {
+            found = true
+            break
+        }
+        if lv == 0usize {
+            break
+        }
+        lv = lv - 1usize
+    }
+    if !found {
+        return limbsToRadixBase(out, a, sig, base, bigBase, digitsPerLimb, upper, padDigits, scratch)
+    }
+
+    pPtr := powBuf.add(powOffs.add(lv).read())
+    pLen := powLens.add(lv).read()
+
+    // Layout in scratch:
+    //   r[0..sig]          (kept alive while formatting q)
+    //   q[0..sig]          (formatted first, then freed)
+    //   bPad[0..sig]       (divisor zero-padded to sig limbs for udivRemLimbs / BZ)
+    //   divScratch[...]    (reclaimed right after division)
+    r := scratch
+    q := scratch.add(sig)
+    bPad := scratch.add(2usize * sig)
+    divScratch := scratch.add(3usize * sig)
+
+    copyLimbs(bPad, pPtr, pLen)
+    if pLen < sig {
+        zeroLimbs(bPad.add(pLen), sig - pLen)
+    }
+    if pLen >= burnikelZieglerCutoff() {
+        udivRemBurnikelZiegler(q, r, a, bPad, divScratch, sig, burnikelZieglerCutoff())
+    } else {
+        udivRemLimbs(q, r, a, bPad, divScratch, sig)
+    }
+
+    qSig := significantLimbs(q, sig)
+    rSig := significantLimbs(r, sig)
+    rightDigits := (1usize << lv) * digitsPerLimb
+    nextLevel := if lv > 0usize { lv - 1usize } else { 0usize }
+
+    if qSig == 0usize {
+        // `a < P[lv]`: just format `r` with original `padDigits`
+        return limbsToRadixDcRec(
+            out, r, rSig, nextLevel, padDigits,
+            powBuf, powOffs, powLens, base, bigBase, digitsPerLimb, upper, cutoff,
+            scratch.add(sig),
+        )
+    }
+
+    leftPad := if padDigits > rightDigits { padDigits - rightDigits } else { 0usize }
+    nLeft := limbsToRadixDcRec(
+        out, q, qSig, lv, leftPad,
+        powBuf, powOffs, powLens, base, bigBase, digitsPerLimb, upper, cutoff,
+        scratch.add(2usize * sig),
+    )
+    nRight := limbsToRadixDcRec(
+        out.add(nLeft), r, rSig, nextLevel, rightDigits,
+        powBuf, powOffs, powLens, base, bigBase, digitsPerLimb, upper, cutoff,
+        scratch.add(sig),
+    )
+    return nLeft +% nRight
+}
+
+/// Formats unsigned little-endian integer `a[0..aLen]` in `base` (`2..=36`) into `out`.
+///
+/// Automatically selects:
+/// - $O(n)$ bit extraction for power-of-2 bases (`2, 4, 8, 16, 32`)
+/// - chunked Möller–Granlund `udivRemBy1` for `< cutoff` limbs
+/// - divide-and-conquer with precomputed squaring power table for `>= cutoff` limbs
+///
+/// `out` must have at least [`radixMaxDigits`]`(aLen, base, Word)` bytes.
+/// `scratch` must have at least [`radixToRadixScratchLen`]`(aLen, Word)` words.
+/// Returns the exact number of ASCII bytes written to `out`.
+@unsafe
+limbsToRadix :: fn(
+    out: Ptr(u8),
+    a: Ptr($Word),
+    $$aLen: usize,
+    base: u32,
+    upper: bool,
+    scratch: Ptr(Word),
+    cutoff: usize = 0usize,
+) -> usize {
+    if base.isPowerOfTwo() {
+        return limbsToPow2Radix(out, a, aLen, base, upper)
+    }
+    sig := significantLimbs(a, aLen)
+    if sig == 0usize {
+        out.write(b'0')
+        return 1usize
+    }
+    effCutoff := if cutoff != 0usize { cutoff } else { dcToRadixCutoff() }
+    ci := radixChunkInfo(base, Word)
+    bigBase := ci.0
+    digitsPerLimb := ci.1
+
+    if sig < effCutoff {
+        return limbsToRadixBase(out, a, sig, base, bigBase, digitsPerLimb, upper, 0usize, scratch)
+    }
+
+    // Determine max power-table level `k` such that `P[k]` has <= `sig / 2` limbs (bounded by 28).
+    powOffs := zeroed([32]usize)
+    powLens := zeroed([32]usize)
+    powBuf := scratch
+    powBuf.write(bigBase)
+    powOffs[0] = 0usize
+    powLens[0] = 1usize
+    used: usize = 1usize
+    maxLevel: usize = 0usize
+    halfSig := (sig + 1usize) / 2usize
+    mulScratch := scratch.add(2usize * sig + 8usize)
+
+    while maxLevel < 28usize {
+        prevLen := powLens[maxLevel]
+        if prevLen >= halfSig {
+            break
+        }
+        nextLv := maxLevel +% 1usize
+        prevPtr := powBuf.add(powOffs[maxLevel])
+        curPtr := powBuf.add(used)
+        mulFull(curPtr, prevPtr, prevLen, prevPtr, prevLen, mulScratch)
+        curLen := significantLimbs(curPtr, 2usize * prevLen)
+        powOffs[nextLv] = used
+        powLens[nextLv] = curLen
+        used = used +% curLen
+        maxLevel = nextLv
+    }
+
+    return limbsToRadixDcRec(
+        out, a, sig, maxLevel, 0usize,
+        powBuf, powOffs.asPtr(), powLens.asPtr(),
+        base, bigBase, digitsPerLimb, upper, effCutoff,
+        scratch.add(used),
+    )
+}
+
+// =====================================================================================================================
+// MARK: Chunked base-B^k parsing & divide-and-conquer parsing
+// =====================================================================================================================
+
+/// Base-case parsing: groups up to `digitsPerLimb` digits per `mulAdd1Limb` pass.
+/// Returns `(writtenLimbs, ok)`.
+@private(file)
+@unsafe
+limbsFromRadixBase :: fn(
+    dst: Ptr($Word),
+    dstCap: usize,
+    digits: Ptr(u8),
+    nDigits: usize,
+    base: u32,
+    digitsPerLimb: usize,
+) -> (usize, bool) {
+    baseW := base.to(Word)
+    curLen: usize = 0usize
+    i: usize = 0usize
+    while i < nDigits {
+        chunk: Word = 0
+        chunkMul: Word = 1
+        end := if i +% digitsPerLimb < nDigits { i +% digitsPerLimb } else { nDigits }
+        while i < end {
+            dv := asciiToDigit(digits.add(i).read(), base)
+            if dv == u32.MAX {
+                return (0usize, false)
+            }
+            chunk = chunk *% baseW +% dv.to(Word)
+            chunkMul = chunkMul *% baseW
+            i = i +% 1usize
+        }
+        if curLen == 0usize {
+            if chunk != 0 {
+                if dstCap == 0usize {
+                    return (0usize, false)
+                }
+                dst.write(chunk)
+                curLen = 1usize
+            }
+        } else {
+            carry := mulAdd1Limb(dst, curLen, chunkMul, chunk)
+            if carry != 0 {
+                if curLen >= dstCap {
+                    return (0usize, false)
+                }
+                dst.add(curLen).write(carry)
+                curLen = curLen +% 1usize
+            }
+        }
+    }
+    return (curLen, true)
+}
+
+/// Recursive divide-and-conquer parsing using precomputed power table `P[k] = bigBase^(2^k)`.
+/// Writes trimmed little-endian limbs to `dst` (up to `dstCap`), returning `(writtenLimbs, ok)`.
+@private(file)
+@unsafe
+limbsFromRadixDcRec :: fn(
+    dst: Ptr($Word),
+    dstCap: usize,
+    digits: Ptr(u8),
+    nDigits: usize,
+    maxLevel: usize,
+    powBuf: Ptr(Word),
+    powOffs: Ptr(usize),
+    powLens: Ptr(usize),
+    base: u32,
+    digitsPerLimb: usize,
+    cutoff: usize,
+    scratch: Ptr(Word),
+) -> (usize, bool) {
+    if nDigits == 0usize {
+        return (0usize, true)
+    }
+    nChunks := (nDigits + digitsPerLimb - 1usize) / digitsPerLimb
+    if nChunks < cutoff {
+        return limbsFromRadixBase(dst, dstCap, digits, nDigits, base, digitsPerLimb)
+    }
+
+    // Find largest `lv <= maxLevel` such that `2^lv < nChunks`
+    lv: usize = maxLevel
+    while lv > 0usize && (1usize << lv) >= nChunks {
+        lv = lv - 1usize
+    }
+    if (1usize << lv) >= nChunks {
+        return limbsFromRadixBase(dst, dstCap, digits, nDigits, base, digitsPerLimb)
+    }
+
+    rightDigits := (1usize << lv) * digitsPerLimb
+    leftDigits := nDigits - rightDigits
+    pPtr := powBuf.add(powOffs.add(lv).read())
+    pLen := powLens.add(lv).read()
+
+    // Allocate `hi` in scratch, recurse on left half
+    hiCap := radixMaxLimbs(leftDigits, base, Word)
+    hi := scratch
+    nextLevel := if lv > 0usize { lv - 1usize } else { 0usize }
+    hiRes := limbsFromRadixDcRec(
+        hi, hiCap, digits, leftDigits, lv,
+        powBuf, powOffs, powLens, base, digitsPerLimb, cutoff,
+        scratch.add(hiCap),
+    )
+    if !hiRes.1 {
+        return (0usize, false)
+    }
+    hiLen := hiRes.0
+
+    // Recurse on right half into `lo` (directly in `dst` if `dstCap >= loCap`, else scratch)
+    loCap := radixMaxLimbs(rightDigits, base, Word)
+    lo := scratch.add(hiCap)
+    loRes := limbsFromRadixDcRec(
+        lo, loCap, digits.add(leftDigits), rightDigits, nextLevel,
+        powBuf, powOffs, powLens, base, digitsPerLimb, cutoff,
+        scratch.add(hiCap + loCap),
+    )
+    if !loRes.1 {
+        return (0usize, false)
+    }
+    loLen := loRes.0
+
+    if hiLen == 0usize {
+        if loLen > dstCap {
+            return (0usize, false)
+        }
+        copyLimbs(dst, lo, loLen)
+        return (loLen, true)
+    }
+
+    // Multiply `hi[0..hiLen] * P[lv][0..pLen]` into `prod`
+    prodLen := hiLen + pLen
+    prod := scratch.add(hiCap + loCap)
+    mulScratch := prod.add(prodLen)
+    mulFull(prod, hi, hiLen, pPtr, pLen, mulScratch)
+
+    // Add `lo[0..loLen]` into `prod[0..prodLen]`
+    outLen := if prodLen > loLen { prodLen } else { loLen }
+    if outLen > prodLen {
+        zeroLimbs(prod.add(prodLen), outLen - prodLen)
+    }
+    carry := false
+    for i in 0usize..loLen {
+        p := prod.add(i).read().carryingAdd(lo.add(i).read(), carry)
+        prod.add(i).write(p.0)
+        carry = p.1
+    }
+    idx := loLen
+    while carry && idx < outLen {
+        p := prod.add(idx).read().carryingAdd(0, true)
+        prod.add(idx).write(p.0)
+        carry = p.1
+        idx = idx +% 1usize
+    }
+    finalLen := significantLimbs(prod, outLen)
+    if carry {
+        if outLen >= dstCap {
+            return (0usize, false)
+        }
+        copyLimbs(dst, prod, outLen)
+        dst.add(outLen).write(1)
+        return (outLen + 1usize, true)
+    }
+    if finalLen > dstCap {
+        return (0usize, false)
+    }
+    copyLimbs(dst, prod, finalLen)
+    return (finalLen, true)
+}
+
+/// Parses unsigned ASCII digits `digits[0..nDigits]` in `base` (`2..=36`) into little-endian `dst[0..dstCap]`.
+///
+/// Automatically selects:
+/// - $O(n)$ bit packing for power-of-2 bases (`2, 4, 8, 16, 32`)
+/// - chunked `mulAdd1Limb` for `< cutoff` chunks
+/// - divide-and-conquer with precomputed squaring power table for `>= cutoff` chunks
+///
+/// `scratch` must have at least [`radixFromRadixScratchLen`]`(dstCap, Word)` words.
+/// Returns `(writtenLimbs, ok)` (`ok == false` on empty input, invalid digit, or overflow past `dstCap`).
+@unsafe
+limbsFromRadix :: fn(
+    dst: Ptr($Word),
+    dstCap: usize,
+    digits: Ptr(u8),
+    nDigits: usize,
+    base: u32,
+    scratch: Ptr(Word),
+    cutoff: usize = 0usize,
+) -> (usize, bool) {
+    if nDigits == 0usize {
+        return (0usize, false)
+    }
+    if base.isPowerOfTwo() {
+        return limbsFromPow2Radix(dst, dstCap, digits, nDigits, base)
+    }
+
+    // Validate and skip leading zeros
+    start: usize = 0usize
+    while start < nDigits {
+        dv := asciiToDigit(digits.add(start).read(), base)
+        if dv == u32.MAX {
+            return (0usize, false)
+        }
+        if dv != 0u32 {
+            break
+        }
+        start = start +% 1usize
+    }
+    if start == nDigits {
+        return (0usize, true)
+    }
+
+    effDigits := digits.add(start)
+    effLen := nDigits - start
+    effCutoff := if cutoff != 0usize { cutoff } else { dcFromRadixCutoff() }
+    ci := radixChunkInfo(base, Word)
+    bigBase := ci.0
+    digitsPerLimb := ci.1
+    nChunks := (effLen + digitsPerLimb - 1usize) / digitsPerLimb
+
+    if nChunks < effCutoff {
+        return limbsFromRadixBase(dst, dstCap, effDigits, effLen, base, digitsPerLimb)
+    }
+
+    // Determine max level `k` such that `2^k < nChunks`
+    maxLevel: usize = 0usize
+    while maxLevel < 28usize && (1usize << (maxLevel +% 1usize)) < nChunks {
+        maxLevel = maxLevel +% 1usize
+    }
+    powOffs := zeroed([32]usize)
+    powLens := zeroed([32]usize)
+    powBuf := scratch
+    maxLimbs := radixMaxLimbs(effLen, base, Word)
+    mulScratch := scratch.add(2usize * maxLimbs + 8usize)
+    used := buildPowerTable(powBuf, powOffs.asPtr(), powLens.asPtr(), bigBase, maxLevel, mulScratch)
+
+    return limbsFromRadixDcRec(
+        dst, dstCap, effDigits, effLen, maxLevel,
+        powBuf, powOffs.asPtr(), powLens.asPtr(),
+        base, digitsPerLimb, effCutoff,
+        scratch.add(used),
+    )
+}

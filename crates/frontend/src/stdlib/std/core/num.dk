@@ -24,11 +24,12 @@
 use .ascii
 use .ascii.{ digitValue, hexDigitLower, hexDigitUpper }
 use .base
+bigint :: use .bigint
 use .cmp.{ PartialEq, Eq }
 use .dyn.{ Dyn }
 use .error.{ Error }
 use .fmt.{ Writer }
-use .mem.{ copyNonOverlapping, zeroInit }
+use .mem.{ copyNonOverlapping, sizeOf, zeroInit, zeroed }
 use .ops
 use .option.{ Option }
 use .ptr.{ Ptr }
@@ -524,38 +525,84 @@ parsePrefixArbitraryCore :: fn(
     } else {
         ~zeroU
     }
-    rad: U = radix.to(U, .wrap)
-    cutoff := limit / rad
-    cutlim := limit % rad
 
-    acc: U = zeroU
-    digits: usize = 0
-    while i < n {
-        dv := digitValue(bytes[i], radix)
-        match dv {
-            .none => break,
-            .some(d32) => {
-                d: U = d32.to(U, .wrap)
-                if acc > cutoff || (acc == cutoff && d > cutlim) {
-                    kind: ParseIntErrorKind = if neg { .negOverflow } else { .posOverflow }
-                    return .err(.{ kind = kind, offset = i })
-                }
-                acc = acc *% rad +% d
-                digits = digits +% 1
-                i = i +% 1
+    #if T.Info.bits > 64 {
+        // Scan longest valid digit prefix, then parse in O(n) / O(M(n) log n) via std.core.bigint.radix.
+        start := i
+        while i < n && digitValue(bytes[i], radix) is .some(_) {
+            i = i +% 1
+        }
+        digits := i -% start
+        if digits == 0 {
+            return .err(.{ kind = .invalidDigit, offset = start })
+        }
+        W :: bigint.defaultLimbType()
+        wBits :: sizeOf(W) * 8usize
+        K :: bigint.limbsForBits(T.Info.bits, W)
+        ScratchLen :: bigint.radixFromRadixScratchLen(K, W)
+        limbs := unsafe { zeroed([K]W) }
+        scratch := unsafe { zeroed([ScratchLen]W) }
+        parsed := unsafe {
+            bigint.limbsFromRadix(limbs.asPtr(), K, bytes.asPtr().add(start), digits, radix, scratch.asPtr())
+        }
+        if !parsed.1 {
+            kind: ParseIntErrorKind = if neg { .negOverflow } else { .posOverflow }
+            return .err(.{ kind = kind, offset = start })
+        }
+        // Check unused top bits if T.Info.bits is not a multiple of word size.
+        #if (T.Info.bits % wBits) != 0 {
+            remBits :: (T.Info.bits % wBits).to(W)
+            if (limbs[K - 1usize] >> remBits) != 0 {
+                kind: ParseIntErrorKind = if neg { .negOverflow } else { .posOverflow }
+                return .err(.{ kind = kind, offset = start })
             }
         }
-    }
-    if digits == 0 {
-        return .err(.{ kind = .invalidDigit, offset = i })
-    }
-    val: T = if neg {
-        (zeroU -% acc).to(T, .wrap)
+        acc: U = unsafe { limbs.asPtr().cast(U).read() }
+        if acc > limit {
+            kind: ParseIntErrorKind = if neg { .negOverflow } else { .posOverflow }
+            return .err(.{ kind = kind, offset = start })
+        }
+        val: T = if neg {
+            (zeroU -% acc).to(T, .wrap)
+        } else {
+            acc.to(T, .wrap)
+        }
+        restBytes := unsafe { bytes.sliceUnchecked(i, n) }
+        return .ok(.{ value = val, rest = unsafe { str.fromBytesUnchecked(restBytes) } })
     } else {
-        acc.to(T, .wrap)
+        rad: U = radix.to(U, .wrap)
+        cutoff := limit / rad
+        cutlim := limit % rad
+
+        acc: U = zeroU
+        digits: usize = 0
+        while i < n {
+            dv := digitValue(bytes[i], radix)
+            match dv {
+                .none => break,
+                .some(d32) => {
+                    d: U = d32.to(U, .wrap)
+                    if acc > cutoff || (acc == cutoff && d > cutlim) {
+                        kind: ParseIntErrorKind = if neg { .negOverflow } else { .posOverflow }
+                        return .err(.{ kind = kind, offset = i })
+                    }
+                    acc = acc *% rad +% d
+                    digits = digits +% 1
+                    i = i +% 1
+                }
+            }
+        }
+        if digits == 0 {
+            return .err(.{ kind = .invalidDigit, offset = i })
+        }
+        val: T = if neg {
+            (zeroU -% acc).to(T, .wrap)
+        } else {
+            acc.to(T, .wrap)
+        }
+        restBytes := unsafe { bytes.sliceUnchecked(i, n) }
+        return .ok(.{ value = val, rest = unsafe { str.fromBytesUnchecked(restBytes) } })
     }
-    restBytes := unsafe { bytes.sliceUnchecked(i, n) }
-    return .ok(.{ value = val, rest = unsafe { str.fromBytesUnchecked(restBytes) } })
 }
 
 // =====================================================================================================================
@@ -752,60 +799,43 @@ extend $T where Integer(T) && T.Info.lanes == 1 {
             written := unsafe { Slice(u8).fromRaw(dst.asPtr(), rb.len()) }
             return .ok(unsafe { str.fromBytesUnchecked(written) })
         } else {
-            // Arbitrary-width integer (`> 128` bits): write digits in reverse directly into `dst`,
-            // count exact required length on overflow, then reverse in-place.
-            U :: UInt(T.Info.bits)
-            zeroU: U = 0u8.to(U)
+            // Arbitrary-width integer (`> 128` bits): format via std.core.bigint.radix
+            // (O(n) power-of-2, chunked Möller–Granlund, or divide-and-conquer).
+            W :: bigint.defaultLimbType()
+            wBits :: sizeOf(W) * 8usize
+            K :: bigint.limbsForBits(T.Info.bits, W)
+            MaxDigits :: T.Info.bits + 2usize
+            ScratchLen :: bigint.radixToRadixScratchLen(K, W)
+
+            limbs := unsafe { zeroed([K]W) }
+            unsafe {
+                limbs.asPtr().cast(T).write(self)
+                bigint.maskTopLimb(limbs.asPtr(), K, T.Info.bits)
+            }
             isNeg := false
-            v: U = zeroU
             #if T.Info.flags.signed {
-                if self < 0i8.to(T) {
+                signShift :: ((T.Info.bits - 1usize) % wBits).to(W)
+                if ((limbs[K - 1usize] >> signShift) & 1) != 0 {
                     isNeg = true
-                    v = zeroU -% self.to(U, .wrap)
-                } else {
-                    v = self.to(U, .wrap)
-                }
-            } else {
-                v = self.to(U, .wrap)
-            }
-            rad: U = radix.get().to(U, .wrap)
-            outBuf := unsafe { Slice(u8).fromRaw(dst.asPtr(), dst.len()) }
-            needed: usize = 0
-            if v == zeroU {
-                if needed < outBuf.len() {
-                    outBuf[needed] = b'0'
-                }
-                needed = needed +% 1
-            } else {
-                while v > zeroU {
-                    d := (v % rad).to(u8, .wrap)
-                    if needed < outBuf.len() {
-                        outBuf[needed] = digitChar(d, upper)
-                    }
-                    needed = needed +% 1
-                    v = v / rad
+                    unsafe { bigint.negLimbs(limbs.asPtr(), limbs.asPtr(), K, T.Info.bits) }
                 }
             }
-            if isNeg {
-                if needed < outBuf.len() {
-                    outBuf[needed] = b'-'
-                }
-                needed = needed +% 1
+            rawBuf := unsafe { zeroed([MaxDigits]u8) }
+            scratch := unsafe { zeroed([ScratchLen]W) }
+            nDigits := unsafe {
+                bigint.limbsToRadix(rawBuf.asPtr(), limbs.asPtr(), K, radix.get(), upper, scratch.asPtr())
             }
-            if needed > outBuf.len() {
+            needed := nDigits +% (if isNeg { 1usize } else { 0usize })
+            if needed > dst.len() {
                 return .err(.{ needed = needed })
             }
-            // Reverse the written digits in place.
-            lo: usize = 0
-            hi: usize = needed -% 1
-            while lo < hi {
-                tmpByte := outBuf[lo]
-                outBuf[lo] = outBuf[hi]
-                outBuf[hi] = tmpByte
-                lo = lo +% 1
-                hi = hi -% 1
+            outOff: usize = 0usize
+            if isNeg {
+                unsafe { dst.asPtr().write(b'-') }
+                outOff = 1usize
             }
-            written := unsafe { outBuf.sliceUnchecked(0usize, needed) }
+            unsafe { copyNonOverlapping(dst.asPtr().add(outOff), rawBuf.asPtr(), nDigits) }
+            written := unsafe { Slice(u8).fromRaw(dst.asPtr(), needed) }
             return .ok(unsafe { str.fromBytesUnchecked(written) })
         }
     }
@@ -961,91 +991,34 @@ extend IntBuf {
                 u[pos] = b'-'
             }
         } else {
+            W :: bigint.defaultLimbType()
+            wBits :: sizeOf(W) * 8usize
+            K :: bigint.limbsForBits(T.Info.bits, W)
+            ScratchLen :: K + 4usize
+
+            limbs := unsafe { zeroed([K]W) }
+            unsafe {
+                limbs.asPtr().cast(T).write(value)
+                bigint.maskTopLimb(limbs.asPtr(), K, T.Info.bits)
+            }
             isNeg := false
-            v: u128 = 0
             #if T.Info.flags.signed {
-                sv := value.to(i128)
-                if sv < 0i128 {
+                signShift :: ((T.Info.bits - 1usize) % wBits).to(W)
+                if ((limbs[K - 1usize] >> signShift) & 1) != 0 {
                     isNeg = true
-                    v = 0u128 -% sv.to(u128, .wrap)
-                } else {
-                    v = sv.to(u128, .wrap)
-                }
-            } else {
-                v = value.to(u128)
-            }
-
-            if rad == 10u32 {
-                table := DEC_PAIR_TABLE.asBytes()
-                while v >= 100u128 {
-                    idx := ((v % 100u128) *% 2u128).to(usize)
-                    v = v / 100u128
-                    pos = pos -% 2
-                    u[pos] = table[idx]
-                    u[pos +% 1] = table[idx +% 1]
-                }
-                if v >= 10u128 {
-                    idx := (v *% 2u128).to(usize)
-                    pos = pos -% 2
-                    u[pos] = table[idx]
-                    u[pos +% 1] = table[idx +% 1]
-                } else {
-                    pos = pos -% 1
-                    u[pos] = b'0' +% v.to(u8, .wrap)
-                }
-            } else if rad == 16u32 {
-                if v == 0u128 {
-                    pos = pos -% 1
-                    u[pos] = b'0'
-                } else {
-                    while v > 0u128 {
-                        pos = pos -% 1
-                        nib := (v & 0xFu128).to(u8, .wrap)
-                        u[pos] = if upper { hexDigitUpper(nib) } else { hexDigitLower(nib) }
-                        v = v >>% 4u128
-                    }
-                }
-            } else if rad == 2u32 {
-                if v == 0u128 {
-                    pos = pos -% 1
-                    u[pos] = b'0'
-                } else {
-                    while v > 0u128 {
-                        pos = pos -% 1
-                        u[pos] = b'0' +% (v & 1u128).to(u8, .wrap)
-                        v = v >>% 1u128
-                    }
-                }
-            } else if rad == 8u32 {
-                if v == 0u128 {
-                    pos = pos -% 1
-                    u[pos] = b'0'
-                } else {
-                    while v > 0u128 {
-                        pos = pos -% 1
-                        u[pos] = b'0' +% (v & 7u128).to(u8, .wrap)
-                        v = v >>% 3u128
-                    }
-                }
-            } else {
-                r128 := rad.to(u128)
-                if v == 0u128 {
-                    pos = pos -% 1
-                    u[pos] = b'0'
-                } else {
-                    while v > 0u128 {
-                        pos = pos -% 1
-                        d := (v % r128).to(u8, .wrap)
-                        u[pos] = digitChar(d, upper)
-                        v = v / r128
-                    }
+                    unsafe { bigint.negLimbs(limbs.asPtr(), limbs.asPtr(), K, T.Info.bits) }
                 }
             }
-
+            scratch := unsafe { zeroed([ScratchLen]W) }
+            off: usize = if isNeg { 1usize } else { 0usize }
             if isNeg {
-                pos = pos -% 1
-                u[pos] = b'-'
+                u[0] = b'-'
             }
+            nDigits := unsafe {
+                bigint.limbsToRadix(u.asPtr().add(off), limbs.asPtr(), K, rad, upper, scratch.asPtr())
+            }
+            slice := unsafe { u.sliceUnchecked(0usize, off +% nDigits) }
+            return unsafe { str.fromBytesUnchecked(slice) }
         }
 
         slice := unsafe { u.sliceUnchecked(pos, 129usize) }

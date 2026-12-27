@@ -7,6 +7,7 @@
 //! - [`std.core.bigint.ntt`]: GMP-style Schönhage–Strassen FFT/NTT in $\mathbb{Z}/(2^N + 1)\mathbb{Z}$ (zero multiplies in butterflies).
 //! - [`std.core.bigint.div`]: Möller–Granlund reciprocal 1-limb & Knuth Algorithm D division, signed `sdivRemLimbs`, GMP `divExactBy3Limbs`.
 //! - [`std.core.bigint.div_bz`]: Burnikel–Ziegler recursive divide-and-conquer division ($O(M(n) \log n)$).
+//! - [`std.core.bigint.radix`]: Fast base `2..=36` formatting & parsing ($O(n)$ pow2, chunked Möller–Granlund, divide-and-conquer).
 //! - [`std.core.bigint.runtime`]: Internal opaque-pointer compiler entrypoints for `legalize-wide-ints`.
 
 use.export std.core.bigint.limbs.{
@@ -62,6 +63,20 @@ use.export std.core.bigint.div_bz.{
     div2n1n,
     div2n1nScratchLen,
     udivRemBurnikelZiegler,
+}
+use.export std.core.bigint.radix.{
+    asciiToDigit,
+    dcFromRadixCutoff,
+    dcToRadixCutoff,
+    digitToAscii,
+    limbsFromRadix,
+    limbsToRadix,
+    mulAdd1Limb,
+    radixChunkInfo,
+    radixFromRadixScratchLen,
+    radixMaxDigits,
+    radixMaxLimbs,
+    radixToRadixScratchLen,
 }
 use.export std.core.bigint.runtime.{
     add128Val,
@@ -511,4 +526,95 @@ mulFullLimbs :: fn(
     assert(q512 * b512 + r512 == a512)
     assert(r512 < b512)
     assert((u512.MAX +% 1u512) == 0u512)
+}
+
+#[test]
+`bigint fast base conversion (pow2, chunked, and divide-and-conquer) across bases 2..=36` :: fn() {
+    // 1. Exact decimal check for 2^128 - 1 = 340282366920938463463374607431768211455
+    max128: [2]u64 = [u64.MAX, u64.MAX]
+    expected := "340282366920938463463374607431768211455"
+    outBuf := unsafe { zeroed([1024]u8) }
+    sc64 := unsafe { zeroed([2048]u64) }
+    unsafe {
+        n := limbsToRadix(outBuf.asPtr(), max128.asPtr(), 2usize, 10u32, false, sc64.asPtr())
+        assert(n == expected.len())
+        eb := expected.asBytes()
+        for i in 0usize..n {
+            assert(outBuf[i] == eb[i])
+        }
+        // Parse back
+        parsed := zeroed([2]u64)
+        pr := limbsFromRadix(parsed.asPtr(), 2usize, outBuf.asPtr(), n, 10u32, sc64.asPtr())
+        assert(pr.1 && pr.0 == 2usize && parsed[0] == u64.MAX && parsed[1] == u64.MAX)
+
+        // Zero formatting & parsing
+        z: [2]u64 = [0u64, 0u64]
+        zn := limbsToRadix(outBuf.asPtr(), z.asPtr(), 2usize, 10u32, false, sc64.asPtr())
+        assert(zn == 1usize && outBuf[0] == b'0')
+        zr := limbsFromRadix(parsed.asPtr(), 2usize, outBuf.asPtr(), 1usize, 10u32, sc64.asPtr())
+        assert(zr.1 && zr.0 == 0usize)
+
+        // Invalid digit rejection
+        bad := "123g5"
+        br := limbsFromRadix(parsed.asPtr(), 2usize, bad.asBytes().asPtr(), bad.len(), 10u32, sc64.asPtr())
+        assert(!br.1)
+    }
+
+    // 2. Large 40-limb (2560-bit) u64 integer: compare divide-and-conquer (cutoff=4) vs chunked (cutoff=1000)
+    //    and roundtrip parse across bases 2, 8, 10, 16, 32, 36
+    big := unsafe { zeroed([40]u64) }
+    for i in 0usize..40usize {
+        big[i] = (i.to(u64) *% 0x9E37_79B9_7F4A_7C15u64) ^ 0xA5A5_5A5A_1234_5678u64
+    }
+    big[39] = big[39] | 0x8000_0000_0000_0000u64
+
+    bufChunked := unsafe { zeroed([4096]u8) }
+    bufDc := unsafe { zeroed([4096]u8) }
+    parsedChunked := unsafe { zeroed([40]u64) }
+    parsedDc := unsafe { zeroed([40]u64) }
+    bigSc := unsafe { zeroed([8192]u64) }
+    bases: [6]u32 = [2u32, 8u32, 10u32, 16u32, 32u32, 36u32]
+
+    unsafe {
+        for bi in 0usize..6usize {
+            b := bases[bi]
+            upper := (bi % 2usize) == 1usize
+            n1 := limbsToRadix(bufChunked.asPtr(), big.asPtr(), 40usize, b, upper, bigSc.asPtr(), 1000usize)
+            n2 := limbsToRadix(bufDc.asPtr(), big.asPtr(), 40usize, b, upper, bigSc.asPtr(), 4usize)
+            assert(n1 == n2)
+            for i in 0usize..n1 {
+                assert(bufChunked[i] == bufDc[i])
+            }
+            zeroLimbs(parsedChunked.asPtr(), 40usize)
+            zeroLimbs(parsedDc.asPtr(), 40usize)
+            r1 := limbsFromRadix(parsedChunked.asPtr(), 40usize, bufDc.asPtr(), n2, b, bigSc.asPtr(), 1000usize)
+            r2 := limbsFromRadix(parsedDc.asPtr(), 40usize, bufDc.asPtr(), n2, b, bigSc.asPtr(), 4usize)
+            assert(r1.1 && r1.0 == 40usize)
+            assert(r2.1 && r2.0 == 40usize)
+            assert(cmpLimbs(parsedChunked.asPtr(), big.asPtr(), 40usize) == 0i8)
+            assert(cmpLimbs(parsedDc.asPtr(), big.asPtr(), 40usize) == 0i8)
+        }
+    }
+
+    // 3. GPU 32-bit limb mode: 36-limb (1152-bit) u32 divide-and-conquer format & parse roundtrip in base 10 & 16
+    big32 := unsafe { zeroed([36]u32) }
+    for i in 0usize..36usize {
+        big32[i] = (i.to(u32) *% 0x9E37_79B9u32) ^ 0xCAFE_BABEu32
+    }
+    parsed32 := unsafe { zeroed([36]u32) }
+    sc32 := unsafe { zeroed([8192]u32) }
+    unsafe {
+        n10a := limbsToRadix(bufChunked.asPtr(), big32.asPtr(), 36usize, 10u32, false, sc32.asPtr(), 1000usize)
+        n10b := limbsToRadix(bufDc.asPtr(), big32.asPtr(), 36usize, 10u32, false, sc32.asPtr(), 4usize)
+        assert(n10a == n10b)
+        for i in 0usize..n10a { assert(bufChunked[i] == bufDc[i]) }
+        zeroLimbs(parsed32.asPtr(), 36usize)
+        p32 := limbsFromRadix(parsed32.asPtr(), 36usize, bufDc.asPtr(), n10b, 10u32, sc32.asPtr(), 4usize)
+        assert(p32.1 && p32.0 == 36usize && cmpLimbs(parsed32.asPtr(), big32.asPtr(), 36usize) == 0i8)
+
+        n16 := limbsToRadix(bufDc.asPtr(), big32.asPtr(), 36usize, 16u32, true, sc32.asPtr())
+        zeroLimbs(parsed32.asPtr(), 36usize)
+        p16 := limbsFromRadix(parsed32.asPtr(), 36usize, bufDc.asPtr(), n16, 16u32, sc32.asPtr())
+        assert(p16.1 && p16.0 == 36usize && cmpLimbs(parsed32.asPtr(), big32.asPtr(), 36usize) == 0i8)
+    }
 }
