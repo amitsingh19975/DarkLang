@@ -31,6 +31,10 @@ div2n1nScratchLen :: fn(n: usize) -> usize = 8usize * n + karatsubaScratchLen(n)
 
 /// Burnikel–Ziegler `Div2n1n`: divides `a[0..2n]` by normalized `b[0..n]` (`MSB(b[n-1]) == 1`, `a[n..2n] < b`).
 /// Writes `q[0..n]` and `r[0..n]`. `scratch` must have at least [`div2n1nScratchLen`]`(n)` words.
+///
+/// > [!SAFETY]
+/// > `a` must be valid for reads of `2n` words and `b` of `n`; `q` and `r` for writes of `n`; `scratch` for writes of
+/// > [`div2n1nScratchLen`]`(n)` words. No two of the buffers may overlap.
 @unsafe
 div2n1n :: fn(
     q: Ptr($Word),
@@ -72,6 +76,10 @@ div2n1n :: fn(
 
 /// Burnikel–Ziegler `Div3n2n`: divides `a[0..3m]` by normalized `b[0..2m]` (`[A2, A1] < [B2, B1]`).
 /// Writes `q[0..m]` and `r[0..2m]`.
+///
+/// > [!SAFETY]
+/// > `a` must be valid for reads of `3m` words and `b` of `2m`; `q` for writes of `m` and `r` of `2m`; `scratch` for
+/// > writes of `3m` + [`div2n1nScratchLen`]`(m)` words. No two of the buffers may overlap.
 @unsafe
 div3n2n :: fn(
     q: Ptr($Word),
@@ -156,6 +164,10 @@ burnikelZieglerScratchLen :: fn(aLen: usize, bLen: usize, cutoff: usize) -> usiz
 ///
 /// Automatically falls back to [`udivRemLimbs`] (Knuth Algorithm D) when `bLen < cutoff`.
 /// `scratch` must have capacity at least [`burnikelZieglerScratchLen`]`(len, len, cutoff)` words.
+///
+/// > [!SAFETY]
+/// > `a` and `b` must be valid for reads, and `q` and `r` for writes, of `len` words; `scratch` for writes of
+/// > [`burnikelZieglerScratchLen`]`(len, len, cutoff)` words. No two of the buffers may overlap.
 @unsafe
 udivRemBurnikelZiegler :: fn(
     q: Ptr($Word),

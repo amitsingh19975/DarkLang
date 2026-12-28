@@ -1004,6 +1004,19 @@ fn a_type_with_no_subscript() {
 
 // MARK: The library
 
+/// A name a `where` uses that nothing declares is reported: it used to bound nothing, without a word.
+#[test]
+fn an_unknown_name_in_a_where_clause_is_reported() {
+    let (_, _, said) = checked(
+        r#"
+f :: fn(a: $W) -> W where Nonsense(W) = a
+g :: fn(a: $W) -> W where Copy(Wrod) = a
+"#,
+    );
+    assert!(said.contains("Nonsense"), "{said}");
+    assert!(said.contains("Wrod"), "{said}");
+}
+
 /// Every function body of the real `core` library checks. Only features explicitly marked not checked yet (E272) are allowed.
 #[test]
 fn the_core_library_checks() {

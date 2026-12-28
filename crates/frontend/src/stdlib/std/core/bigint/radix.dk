@@ -25,6 +25,7 @@ use std.core.bigint.mul.{ karatsubaScratchLen, mulKaratsuba, mulSchoolbook }
 use std.core.bigint.ntt.{ mulNtt, nttScratchLen }
 use std.core.bigint.toom3.{ mulToom3, toom3ScratchLen }
 use std.core.compiler.{ info }
+use std.core.marker.{ Copy }
 use std.core.mem.{ sizeOf, zeroed }
 use std.core.ptr.{ Ptr }
 use std.core.range
@@ -82,7 +83,7 @@ asciiToDigit :: fn(c: u8, base: u32) -> u32 {
 /// Returns `(bigBase, digitsPerLimb)` where `bigBase = base^digitsPerLimb` is the largest power
 /// of `base` that fits in `Word` (for `base` in `2..=36`).
 @inline
-radixChunkInfo :: fn(base: u32, $Word: type) -> (Word, usize) {
+radixChunkInfo :: fn(base: u32, $Word: type) -> (Word, usize) where Copy(Word) {
     baseW := base.to(Word)
     maxDiv := Word.MAX / baseW
     bigBase: Word = baseW
@@ -162,6 +163,9 @@ radixFromRadixScratchLen :: fn(maxLimbs: usize, $Word: type) -> usize {
 // =====================================================================================================================
 
 /// Multiplies `dst[0..len]` by `mul` and adds `add`, returning the carry-out `Word`.
+///
+/// > [!SAFETY]
+/// > `dst` must be valid for reads and writes of `len` words.
 @inline
 @unsafe
 mulAdd1Limb :: fn(dst: Ptr($Word), len: usize, mul: Word, add: Word) -> Word {
@@ -212,7 +216,7 @@ buildPowerTable :: fn(
     bigBase: Word,
     maxLevel: usize,
     mulScratch: Ptr(Word),
-) -> usize {
+) -> usize where Copy(Word) {
     powBuf.write(bigBase)
     powOffs.write(0usize)
     powLens.write(1usize)
@@ -524,6 +528,10 @@ limbsToRadixDcRec :: fn(
 /// `out` must have at least [`radixMaxDigits`]`(aLen, base, Word)` bytes.
 /// `scratch` must have at least [`radixToRadixScratchLen`]`(aLen, Word)` words.
 /// Returns the exact number of ASCII bytes written to `out`.
+///
+/// > [!SAFETY]
+/// > `a` must be valid for reads of `aLen` words, `out` for writes of [`radixMaxDigits`]`(aLen, base, Word)` bytes,
+/// > and `scratch` for writes of [`radixToRadixScratchLen`]`(aLen, Word)` words. No two of the buffers may overlap.
 @unsafe
 limbsToRadix :: fn(
     out: Ptr(u8),
@@ -533,7 +541,7 @@ limbsToRadix :: fn(
     upper: bool,
     scratch: Ptr(Word),
     cutoff: usize = 0usize,
-) -> usize {
+) -> usize where Copy(Word) {
     if base.isPowerOfTwo() {
         return limbsToPow2Radix(out, a, aLen, base, upper)
     }
@@ -765,6 +773,10 @@ limbsFromRadixDcRec :: fn(
 ///
 /// `scratch` must have at least [`radixFromRadixScratchLen`]`(dstCap, Word)` words.
 /// Returns `(writtenLimbs, ok)` (`ok == false` on empty input, invalid digit, or overflow past `dstCap`).
+///
+/// > [!SAFETY]
+/// > `digits` must be valid for reads of `nDigits` bytes, `dst` for writes of `dstCap` words, and `scratch` for
+/// > writes of [`radixFromRadixScratchLen`]`(dstCap, Word)` words. No two of the buffers may overlap.
 @unsafe
 limbsFromRadix :: fn(
     dst: Ptr($Word),

@@ -42,6 +42,10 @@ udivQrnndPreinv :: fn(u1: $Word, u0: Word, d: Word, v: Word) -> (Word, Word) {
 /// Fast single-limb unsigned division: `q[0..len] = a[0..len] / d`, returns remainder (`Word`).
 /// Uses a shift + mask fast path for powers of two, and Möller–Granlund preinverted reciprocal
 /// multiplication (zero `div` instructions per limb) otherwise. Safe when `q == a`.
+///
+/// > [!SAFETY]
+/// > `a` must be valid for reads and `q` for writes of `len` words, and `d` must not be zero. `q` must be the same as
+/// > `a` or not overlap it.
 @inline
 @unsafe
 udivRemBy1 :: fn(
@@ -96,6 +100,10 @@ udivRemBy1 :: fn(
 ///
 /// Uses [`udivRemBy1`] when the divisor fits in one limb, and Knuth Algorithm D otherwise.
 /// `scratch` must have capacity at least `2 * len + 1` words.
+///
+/// > [!SAFETY]
+/// > `a` and `b` must be valid for reads, and `q` and `r` for writes, of `len` words; `scratch` for writes of `2 *
+/// > len + 1` words. No two of the buffers may overlap.
 @inline
 @unsafe
 udivRemLimbs :: fn(
@@ -267,6 +275,10 @@ udivRemLimbs :: fn(
 
 /// Signed two's-complement division with remainder (truncating toward zero, remainder has sign of `a`).
 /// `scratch` must have capacity at least `4 * len + 1` words.
+///
+/// > [!SAFETY]
+/// > `a` and `b` must be valid for reads, and `q` and `r` for writes, of `len` words (at least 1); `scratch` for
+/// > writes of `4 * len + 1` words. No two of the buffers may overlap.
 @inline
 @unsafe
 sdivRemLimbs :: fn(
@@ -321,6 +333,10 @@ sdivRemLimbs :: fn(
 ///
 /// Safe when `dst == a`. Returns the final borrow (`0` iff `a` was exactly divisible by 3;
 /// when non-zero, `3 * dst == a + borrow * 2^(len * W)`).
+///
+/// > [!SAFETY]
+/// > `a` must be valid for reads and `dst` for writes of `len` words, and `dst` must be the same as `a` or not
+/// > overlap it.
 @inline
 @unsafe
 divExactBy3Limbs :: fn(
@@ -364,6 +380,10 @@ modInverseOdd :: fn(d: $Word) -> Word {
 /// `dst[0..len] = a[0..len] / d` using Hensel lifting (`modInverseOdd`).
 ///
 /// Safe when `dst == a`. Returns the final borrow (`0` iff `a` was exactly divisible by `d`).
+///
+/// > [!SAFETY]
+/// > `a` must be valid for reads and `dst` for writes of `len` words, and `dst` must be the same as `a` or not
+/// > overlap it. `d` must be odd.
 @inline
 @unsafe
 divExactByOddLimbs :: fn(

@@ -785,6 +785,52 @@ impl<'a> Checker<'a> {
         Ok(self.walk.facts.as_ref().is_some_and(|f| f.contains(&(pred, t))))
     }
 
+    /// Reports the names a `where` of this body (or of its `extend`) uses that nothing declares. A clause is only
+    /// asked whether it holds, so a predicate that isn't there would otherwise just never hold, or bound nothing.
+    pub(super) fn check_where_names(&mut self) -> Result<(), Visit> {
+        let owner_file = self.s.entities.get(self.me).file;
+        let mut roots: SmallVec<[(crate::ids::FileId, NodeId); 2]> =
+            self.header.where_.iter().map(|&w| (owner_file, w)).collect();
+        if let Some(ext) = self.extension
+            && let Header::Extension { where_: Some(w), .. } = self.header(ext)?
+        {
+            roots.push((self.s.entities.get(ext).file, *w));
+        }
+        // (a report is placed in the file being checked: a clause written elsewhere is reported where it is written)
+        let walked = self.walk.file;
+        for (file, root) in roots.into_iter().filter(|&(file, _)| file == walked) {
+            let tree = self.s.sources.tree(file);
+            let tokens = self.s.sources.lexed(file);
+            let mut pending: SmallVec<[NodeId; 8]> = smallvec::smallvec![root];
+            while let Some(n) = pending.pop() {
+                match tree.kind(n) {
+                    // (an operator given as a value, `hasOp(T, +)`, is no name to look up)
+                    K::Name if tree.token(n).is_some_and(|at| !tokens.get_token_text(at).starts_with(|c: char| c.is_alphabetic() || c == '_')) => {}
+                    K::Paren | K::Prefix | K::Binary | K::Call => pending.extend(tree.nodes(n)),
+                    K::Name => {
+                        let mut env = self.env();
+                        env.file = file;
+                        let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
+                        folder.generic = true;
+                        folder.in_where = true;
+                        if let Err(Stop::Wait(k)) = folder.fold(&env, n) {
+                            return Err(Visit::Wait(k));
+                        }
+                        let unknown = folder
+                            .problems
+                            .drain(..)
+                            .find(|p| matches!(p.problem, crate::comptime::fold::Problem::UnknownName { .. }));
+                        if let Some(p) = unknown {
+                            self.report(n, super::Problem::Fold(p.problem));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// The `P(T)` calls a `where` states, joined by `&&`.
     fn facts_in(
         &mut self,

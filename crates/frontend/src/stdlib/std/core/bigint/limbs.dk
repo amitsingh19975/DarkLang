@@ -80,6 +80,9 @@ burnikelZieglerCutoff :: fn() -> usize {
 // =====================================================================================================================
 
 /// Sets `dst[0..len]` to zero.
+///
+/// > [!SAFETY]
+/// > `dst` must be valid for writes of `len` words.
 @inline(.always)
 @unsafe
 zeroLimbs :: fn(dst: Ptr($Word), $$len: usize) {
@@ -89,6 +92,10 @@ zeroLimbs :: fn(dst: Ptr($Word), $$len: usize) {
 }
 
 /// Copies `src[0..len]` into `dst[0..len]` (low-to-high; safe when `dst <= src` or non-overlapping).
+///
+/// > [!SAFETY]
+/// > `src` must be valid for reads and `dst` for writes of `len` words; if they overlap, `dst` must not be above
+/// > `src`.
 @inline(.always)
 @unsafe
 copyLimbs :: fn(dst: Ptr($Word), src: Ptr(Word), $$len: usize) {
@@ -99,6 +106,9 @@ copyLimbs :: fn(dst: Ptr($Word), src: Ptr(Word), $$len: usize) {
 
 /// Masks unused high bits in the top limb when `bits` is not a multiple of `sizeOf(Word) * 8`.
 /// Emits zero instructions when `bits` is known at compile time to be `0` or a multiple of word size.
+///
+/// > [!SAFETY]
+/// > `dst` must be valid for reads and writes of `len` words.
 @inline(.always)
 @unsafe
 maskTopLimb :: fn(dst: Ptr($Word), $$len: usize, $$bits: usize = 0) {
@@ -121,6 +131,9 @@ maskTopLimb :: fn(dst: Ptr($Word), $$len: usize, $$bits: usize = 0) {
 
 /// Compares unsigned little-endian integers `a[0..len]` and `b[0..len]`.
 /// Returns `-1i8` if `a < b`, `0i8` if `a == b`, `1i8` if `a > b`.
+///
+/// > [!SAFETY]
+/// > `a` and `b` must be valid for reads of `len` words.
 @inline
 @unsafe
 cmpLimbs :: fn(a: Ptr($Word), b: Ptr(Word), $$len: usize) -> i8 {
@@ -134,6 +147,9 @@ cmpLimbs :: fn(a: Ptr($Word), b: Ptr(Word), $$len: usize) -> i8 {
 }
 
 /// Returns the number of significant limbs in `a[0..len]` (0 if all limbs are zero).
+///
+/// > [!SAFETY]
+/// > `a` must be valid for reads of `len` words.
 @inline
 @unsafe
 significantLimbs :: fn(a: Ptr($Word), $$len: usize) -> usize {
@@ -150,6 +166,10 @@ significantLimbs :: fn(a: Ptr($Word), $$len: usize) -> usize {
 // =====================================================================================================================
 
 /// Unsigned addition `dst[0..len] = a[0..len] + b[0..len]`, returning carry-out (`bool`).
+///
+/// > [!SAFETY]
+/// > `a` and `b` must be valid for reads, and `dst` for writes, of `len` words. `dst` must be the same as or not
+/// > overlap each input.
 @inline
 @unsafe
 addLimbs :: fn(
@@ -188,6 +208,10 @@ addLimbs :: fn(
 }
 
 /// Unsigned subtraction `dst[0..len] = a[0..len] - b[0..len]`, returning borrow-out (`bool`).
+///
+/// > [!SAFETY]
+/// > `a` and `b` must be valid for reads, and `dst` for writes, of `len` words. `dst` must be the same as or not
+/// > overlap each input.
 @inline
 @unsafe
 subLimbs :: fn(
@@ -226,6 +250,10 @@ subLimbs :: fn(
 }
 
 /// Two's-complement negation `dst[0..len] = -a[0..len]`.
+///
+/// > [!SAFETY]
+/// > `a` must be valid for reads, and `dst` for writes, of `len` words. `dst` must be the same as or not overlap each
+/// > input.
 @inline
 @unsafe
 negLimbs :: fn(
@@ -249,6 +277,10 @@ negLimbs :: fn(
 // =====================================================================================================================
 
 /// Bitwise AND `dst[0..len] = a[0..len] & b[0..len]` using target-native `Simd(Word)`.
+///
+/// > [!SAFETY]
+/// > `a` and `b` must be valid for reads, and `dst` for writes, of `len` words. `dst` must be the same as or not
+/// > overlap each input.
 @inline
 @unsafe
 bitAndLimbs :: fn(dst: Ptr($Word), a: Ptr(Word), b: Ptr(Word), $$len: usize) {
@@ -267,6 +299,10 @@ bitAndLimbs :: fn(dst: Ptr($Word), a: Ptr(Word), b: Ptr(Word), $$len: usize) {
 }
 
 /// Bitwise OR `dst[0..len] = a[0..len] | b[0..len]` using target-native `Simd(Word)`.
+///
+/// > [!SAFETY]
+/// > `a` and `b` must be valid for reads, and `dst` for writes, of `len` words. `dst` must be the same as or not
+/// > overlap each input.
 @inline
 @unsafe
 bitOrLimbs :: fn(dst: Ptr($Word), a: Ptr(Word), b: Ptr(Word), $$len: usize) {
@@ -285,6 +321,10 @@ bitOrLimbs :: fn(dst: Ptr($Word), a: Ptr(Word), b: Ptr(Word), $$len: usize) {
 }
 
 /// Bitwise XOR `dst[0..len] = a[0..len] ^ b[0..len]` using target-native `Simd(Word)`.
+///
+/// > [!SAFETY]
+/// > `a` and `b` must be valid for reads, and `dst` for writes, of `len` words. `dst` must be the same as or not
+/// > overlap each input.
 @inline
 @unsafe
 bitXorLimbs :: fn(dst: Ptr($Word), a: Ptr(Word), b: Ptr(Word), $$len: usize) {
@@ -303,6 +343,10 @@ bitXorLimbs :: fn(dst: Ptr($Word), a: Ptr(Word), b: Ptr(Word), $$len: usize) {
 }
 
 /// Bitwise NOT `dst[0..len] = ~a[0..len]` using target-native `Simd(Word)`.
+///
+/// > [!SAFETY]
+/// > `a` must be valid for reads, and `dst` for writes, of `len` words. `dst` must be the same as or not overlap each
+/// > input.
 @inline
 @unsafe
 bitNotLimbs :: fn(dst: Ptr($Word), a: Ptr(Word), $$len: usize, $$bits: usize = 0) {
@@ -322,6 +366,10 @@ bitNotLimbs :: fn(dst: Ptr($Word), a: Ptr(Word), $$len: usize, $$bits: usize = 0
 }
 
 /// Logical shift left `dst[0..len] = a[0..len] << shift` (safe when `dst == a`).
+///
+/// > [!SAFETY]
+/// > `a` must be valid for reads, and `dst` for writes, of `len` words. `dst` must be the same as or not overlap each
+/// > input.
 @inline
 @unsafe
 shlLimbs :: fn(
@@ -359,6 +407,10 @@ shlLimbs :: fn(
 }
 
 /// Logical shift right `dst[0..len] = a[0..len] >> shift` (safe when `dst == a`).
+///
+/// > [!SAFETY]
+/// > `a` must be valid for reads, and `dst` for writes, of `len` words. `dst` must be the same as or not overlap each
+/// > input.
 @inline
 @unsafe
 lshrLimbs :: fn(
@@ -395,6 +447,10 @@ lshrLimbs :: fn(
 }
 
 /// Arithmetic (signed) shift right `dst[0..len] = a[0..len] >> shift` (safe when `dst == a`).
+///
+/// > [!SAFETY]
+/// > `a` must be valid for reads, and `dst` for writes, of `len` words. `dst` must be the same as or not overlap each
+/// > input.
 @inline
 @unsafe
 ashrLimbs :: fn(

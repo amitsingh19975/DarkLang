@@ -269,6 +269,9 @@ impl<'a> Checker<'a> {
     /// Returns `Err(keys)` if any nominal type/extension header needed for `@drop` / `@drop(.explicit)`
     /// checking has not been built yet so the scheduler can run those headers and resume cleanly.
     pub(super) fn check_modes(&mut self) -> Result<(), SmallVec<[crate::units::Key; 4]>> {
+        if let Err(super::Visit::Wait(k)) = self.check_where_names() {
+            return Err(smallvec::smallvec![k]);
+        }
         // Populate generic `where` / param bounds facts so `is_copy_in_fn` recognizes `Copy(T)` / `some Copy`.
         if self.is_generic_fn()
             && let Some(copy_tr) = self.s.well_known.copy_trait

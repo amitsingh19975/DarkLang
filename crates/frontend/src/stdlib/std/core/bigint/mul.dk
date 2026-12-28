@@ -13,6 +13,9 @@ use std.core.range
 use.syntax std.core.syntax
 
 /// Truncating multiplication `dst[0..len] = (a[0..len] * b[0..len]) mod 2^(len*W)` (`dst` must not alias `a`/`b`).
+///
+/// > [!SAFETY]
+/// > `a` and `b` must be valid for reads and `dst` for writes of `len` words, and `dst` must not overlap `a` or `b`.
 @inline
 @unsafe
 mulLimbs :: fn(
@@ -89,6 +92,10 @@ mulLimbs :: fn(
 
 /// Full-width schoolbook multiplication `dst[0..(aLen + bLen)] = a[0..aLen] * b[0..bLen]`.
 /// `dst` must not alias `a` or `b`.
+///
+/// > [!SAFETY]
+/// > `a` must be valid for reads of `aLen` words, `b` of `bLen`, and `dst` for writes of `aLen + bLen`. `dst` must
+/// > not overlap `a` or `b`.
 @inline
 @unsafe
 mulSchoolbook :: fn(
@@ -122,6 +129,10 @@ karatsubaScratchLen :: fn(n: usize) -> usize = 4usize * n + 8usize
 ///
 /// Uses `scratch` (at least [`karatsubaScratchLen`]`(n)` words) with zero heap allocation.
 /// Falls back to [`mulSchoolbook`] when `n < cutoff`.
+///
+/// > [!SAFETY]
+/// > `a` and `b` must be valid for reads of `n` words, `dst` for writes of `2n`, and `scratch` for writes of
+/// > [`karatsubaScratchLen`]`(n)` words. `dst` and `scratch` must not overlap `a`, `b` or each other.
 @unsafe
 mulKaratsuba :: fn(
     dst: Ptr($Word),

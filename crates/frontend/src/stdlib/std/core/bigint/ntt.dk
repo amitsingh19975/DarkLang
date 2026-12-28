@@ -22,6 +22,9 @@ use.syntax std.core.syntax
 
 /// Normalizes `x[0..n+1]` modulo `2^(n*W) + 1` into canonical `[0, 2^(n*W)]`
 /// (so either `x[n] == 0`, or `x[n] == 1 && x[0..n] == 0`).
+///
+/// > [!SAFETY]
+/// > `x` must be valid for reads and writes of `n + 1` words.
 @inline
 @unsafe
 fermatNorm :: fn(x: Ptr($Word), n: usize) {
@@ -56,6 +59,10 @@ fermatNorm :: fn(x: Ptr($Word), n: usize) {
 }
 
 /// Negation in `Z / (2^N + 1) Z`: `dst = -a mod (2^N + 1)` (safe when `dst == a`).
+///
+/// > [!SAFETY]
+/// > `a` must be valid for reads and `dst` for writes of `n + 1` words, and `dst` must be the same as `a` or not
+/// > overlap it.
 @inline
 @unsafe
 fermatNeg :: fn(dst: Ptr($Word), a: Ptr(Word), n: usize) {
@@ -92,6 +99,10 @@ fermatNeg :: fn(dst: Ptr($Word), a: Ptr(Word), n: usize) {
 }
 
 /// Addition in `Z / (2^N + 1) Z`: `dst = (a + b) mod (2^N + 1)` (safe when `dst == a` or `dst == b`).
+///
+/// > [!SAFETY]
+/// > `a` and `b` must be valid for reads and `dst` for writes of `n + 1` words. `dst` must be the same as or not
+/// > overlap each input.
 @inline
 @unsafe
 fermatAdd :: fn(dst: Ptr($Word), a: Ptr(Word), b: Ptr(Word), n: usize) {
@@ -102,6 +113,10 @@ fermatAdd :: fn(dst: Ptr($Word), a: Ptr(Word), b: Ptr(Word), n: usize) {
 }
 
 /// Subtraction in `Z / (2^N + 1) Z`: `dst = (a - b) mod (2^N + 1)` (safe when `dst == a` or `dst == b`).
+///
+/// > [!SAFETY]
+/// > `a` and `b` must be valid for reads and `dst` for writes of `n + 1` words. `dst` must be the same as or not
+/// > overlap each input.
 @inline
 @unsafe
 fermatSub :: fn(dst: Ptr($Word), a: Ptr(Word), b: Ptr(Word), n: usize) {
@@ -131,6 +146,10 @@ fermatSub :: fn(dst: Ptr($Word), a: Ptr(Word), b: Ptr(Word), n: usize) {
 
 /// Multiplication by a power of 2 in `Z / (2^N + 1) Z`: `dst = a * 2^shift mod (2^N + 1)`.
 /// `tmp` must have capacity at least `2 * (n + 1)` words. Safe when `dst == a`.
+///
+/// > [!SAFETY]
+/// > `a` must be valid for reads and `dst` for writes of `n + 1` words, and `tmp` for writes of `2 * (n + 1)` words.
+/// > `dst` must be the same as `a` or not overlap it; `tmp` must not overlap either.
 @inline
 @unsafe
 fermatMulPow2 :: fn(dst: Ptr($Word), a: Ptr(Word), shift: usize, n: usize, tmp: Ptr(Word)) {
@@ -172,6 +191,10 @@ fermatMulPow2 :: fn(dst: Ptr($Word), a: Ptr(Word), shift: usize, n: usize, tmp: 
 
 /// Multiplication in `Z / (2^N + 1) Z`: `dst = (a * b) mod (2^N + 1)`.
 /// `tmp` must have capacity at least `2 * n + karatsubaScratchLen(n)` words.
+///
+/// > [!SAFETY]
+/// > `a` and `b` must be valid for reads and `dst` for writes of `n + 1` words, and `tmp` for writes of `2 * n +
+/// > karatsubaScratchLen(n)` words. `tmp` must not overlap `a`, `b` or `dst`.
 @inline
 @unsafe
 fermatMul :: fn(dst: Ptr($Word), a: Ptr(Word), b: Ptr(Word), n: usize, tmp: Ptr(Word)) {
@@ -212,6 +235,10 @@ fermatMul :: fn(dst: Ptr($Word), a: Ptr(Word), b: Ptr(Word), n: usize, tmp: Ptr(
 
 /// In-place radix-2 FFT / IFFT over `K` elements of `Z / (2^(n*W) + 1) Z` (stride `n + 1` words).
 /// `tmp` must have capacity at least `3 * (n + 1)` words.
+///
+/// > [!SAFETY]
+/// > `buf` must be valid for reads and writes of `kLen * (n + 1)` words, and `tmp` for writes of `3 * (n + 1)` words
+/// > that do not overlap `buf`.
 @unsafe
 fermatFft :: fn(buf: Ptr($Word), kLen: usize, n: usize, invert: bool, tmp: Ptr(Word)) {
     stride := n + 1usize
@@ -342,6 +369,11 @@ nttScratchLen :: fn(aLen: usize, bLen: usize, $Word: type = u64) -> usize {
 ///
 /// Works natively for both `u64` and `u32` limbs. `scratch` must point to at least
 /// [`nttScratchLen`]`(aLen, bLen, Word)` words of `Word`.
+///
+/// > [!SAFETY]
+/// > `a` must be valid for reads of `aLen` words, `b` of `bLen`, `dst` for writes of `aLen + bLen`, and `scratch` for
+/// > writes of [`nttScratchLen`]`(aLen, bLen, Word)` words. `dst` and `scratch` must not overlap `a`, `b` or each
+/// > other.
 @unsafe
 mulNtt :: fn(
     dst: Ptr($Word),

@@ -80,9 +80,25 @@ fn shown(sample: &Sample, stdout: &str, stderr: &str) -> String {
     text.trim_end().to_owned()
 }
 
-/// The "use of moved value" diagnostic underlines with `^` in one run and `╍` in the next.
+/// The "use of moved value" diagnostic underlines with `^` in one run and `╍` in the next. A place in the core library
+/// is named without its line: that moves with every edit there.
 fn comparable(text: &str) -> String {
-    text.replace('^', "╍")
+    let mut in_core = false;
+    let lines = text.lines().map(|line| {
+        if let Some((head, place)) = line.split_once("─[") {
+            in_core = place.starts_with("core/");
+            if in_core {
+                return format!("{head}─[{}]", place.split(':').next().unwrap_or_default());
+            }
+        }
+        // the excerpt under it numbers that line
+        let excerpt = line.trim_start().trim_start_matches(|c: char| c.is_ascii_digit());
+        if in_core && excerpt.len() < line.trim_start().len() && excerpt.starts_with(" |") {
+            return excerpt.to_owned();
+        }
+        line.to_owned()
+    });
+    lines.collect::<Vec<_>>().join("\n").replace('^', "╍")
 }
 
 /// Runs the sample `i` of `chapter` in a folder of its own under `out`, and says how it differs from the page.

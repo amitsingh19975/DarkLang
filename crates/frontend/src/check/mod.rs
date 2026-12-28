@@ -2875,12 +2875,29 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Whether this body is the run-time version of a function whose only compile-time parameters are `$$` ones: no
+    /// instance decides anything for it, its `$$` parameters are ordinary values, and `#known` of one is false.
+    fn checks_runtime_version(&self) -> bool {
+        use crate::types::header::ParamKind;
+        self.instance.is_none()
+            && self.extension.is_none()
+            && self.header.params.iter().any(|p| p.kind == ParamKind::Bake)
+            && self.header.params.iter().all(|p| {
+                matches!(p.kind, ParamKind::Run | ParamKind::Bake)
+                    && p.bound.is_none()
+                    && p.binder.is_none()
+                    && p.variadic.is_none()
+                    && !self.s.types.has_param(p.ty)
+            })
+    }
+
     /// An `if` arm's condition in an instance, known at compile time (`if T == i32`): what it rules out is skipped, so
     /// it is not checked for this instance (Zig's rule: only the branch taken is analyzed).
     fn decide_arm(&mut self, cond: NodeId) -> Option<Key> {
         let (body, after) = self.walk.arms[&cond].clone();
         // a generic body's own check: what it can't fold is its instances' to decide
-        let generic = self.instance.is_none() && (self.header.has_generic_params || self.extension.is_some_and(|x| {
+        let runtime_version = self.checks_runtime_version();
+        let generic = self.instance.is_none() && !runtime_version && (self.header.has_generic_params || self.extension.is_some_and(|x| {
             matches!(self.s.entities.header(x), Some(Header::Extension { binders, .. }) if !binders.is_empty())
         }));
         let mut env = self.env();
@@ -2889,7 +2906,7 @@ impl<'a> Checker<'a> {
         let (folded, cond_problems, emitted) = {
             let call_site = self.instance_call_site();
             let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
-            folder.generic = self.instance.is_none();
+            folder.generic = self.instance.is_none() && !runtime_version;
             folder.silent = true;
             folder.call_site_file = call_site;
             let res = if is_ct_if {

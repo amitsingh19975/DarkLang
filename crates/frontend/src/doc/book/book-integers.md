@@ -66,9 +66,9 @@ main :: fn() {
 
 ```output
 panic: integer overflow: 200 + 100 wraps to 44
-      ├─[core/int.dk:1819:21]
+      ├─[core/int.dk:1996:21]
       │
- 1819 | ...          cf.assert %ok, f"in...
+ 1996 | ...          cf.assert %ok, f"in...
       ┆              ^^^^^^^^^
       │
 ```
