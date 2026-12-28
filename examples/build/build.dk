@@ -22,9 +22,7 @@ InfoFlags :: struct {
     verbose: bool = false,
 }
 
-InfoPlugin :: struct {
-    feature: str,
-}
+InfoPlugin :: struct {}
 
 extend InfoPlugin: b.Plugin {
     command :: fn(in self) -> Option(str) = .some("info")
@@ -40,7 +38,8 @@ extend InfoPlugin: b.Plugin {
         outDir := w.outDir()
         println(f"project : {w.folder}")
         println(f"mode    : {modeStr}")
-        println(f"feature : {self.feature}")
+        feature := w.option("feature") ?? "standard"
+        println(f"feature : {feature}")
         println(f"out dir : {outDir}")
         println(f"targets : {w.artifacts.len()} executable(s)")
 
@@ -70,9 +69,10 @@ build :: fn(w: inout b.Workspace) {
     //   w.removeStd()                    // bare build with no std package (`--lib none`)
 
     // 2. Read user `-D feature=...` flag from the CLI and export compile-time defines to target code.
-    feature := w.option("feature") ?? "standard"
+    // (an owned copy: the `str` that `option` gives borrows `w`, which is changed below)
+    feature := String.from(w.option("feature") ?? "standard")
     w.define("APP_NAME", "dark-build-showcase")
-    w.define("BUILD_FEATURE", feature)
+    w.define("BUILD_FEATURE", feature.view())
 
     // 3. Dark compiler flags (profile-aware safety checks, optimization goal, and fast-math).
     if w.isRelease() {
@@ -148,5 +148,5 @@ build :: fn(w: inout b.Workspace) {
     w.plugin(b.plugin.check)
     w.plugin(b.plugin.test)
     w.plugin(b.plugin.doc)
-    w.plugin(InfoPlugin.{ feature })
+    w.plugin(InfoPlugin.{})
 }

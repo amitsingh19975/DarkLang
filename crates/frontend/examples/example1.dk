@@ -11,7 +11,7 @@ use std.io.{ println }
 use std.core.marker.{ Sync, Send }
 use std.coro
 use std.gpu
-g :: use std.core.geom.vec
+use std.core.geom.vec
 use std.core.simd
 
 /// Evaluates `x` once in a hygienic local `tmp` and returns `tmp + tmp`.
@@ -86,7 +86,7 @@ main :: fn(x: i64) -> i64 {
     //     println(f"{x=:?}")
     // }
 
-    v := g.Vec(f32, 4).{ data = [1, 2, 3, 4] }
+    v: f32x4 = [1, 2, 3, 4]
     println(f"{v.xxy==v.xxy:#}")
     return 0
 }

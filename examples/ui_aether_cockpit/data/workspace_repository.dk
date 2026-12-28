@@ -1090,10 +1090,12 @@ applyTask :: fn(app: State(CockpitState), showToast: State(bool), ti: usize) {
             merged := applyCopy(root, inp.base.view(), theirs.view())
             ok := merged.error.view().len() == 0usize
             if ok { rememberBase(root, inp.branch.view(), theirs.view()) }
+            // (a struct's fields are evaluated in the order it declares them: `theirs` is moved before `copyDiffs`)
+            copyDiffs := diffsOf(inp.dir.view(), if ok { theirs.view() } else { inp.base.view() })
             return ApplyOutput.{
                 ti = inp.ti,
                 base = String.from(inp.base.view()),
-                copyDiffs = diffsOf(inp.dir.view(), if ok { theirs.view() } else { inp.base.view() }),
+                copyDiffs = copyDiffs,
                 mainDiffs = scanGitDiffs(root),
                 theirs = theirs,
                 merged = merged,
