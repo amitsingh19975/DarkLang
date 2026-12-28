@@ -164,15 +164,11 @@ pub(crate) fn find_dead(module: &Module, ctx: &Context, root: OpId) -> Vec<OpId>
         no_sym_ref_attrs: &mut AHashSet<crate::parser::ir::ids::AttrId>,
     ) {
         let data = module.op(op);
-        let next_enclosing = if data.op_id == FuncOp::FUNC && data.sym_name.is_valid() {
-            funcs.push(op);
+        let is_func = data.op_id == FuncOp::FUNC;
+        let next_enclosing = if (is_func || data.op_id == LlvmOp::MLIR_GLOBAL) && data.sym_name.is_valid() {
+            if is_func { &mut *funcs } else { &mut *globals }.push(op);
             by_name.insert(data.sym_name, op);
-            // a function's own attributes (its name, its type) do not use it
-            Some(op)
-        } else if data.op_id == LlvmOp::MLIR_GLOBAL && data.sym_name.is_valid() {
-            globals.push(op);
-            by_name.insert(data.sym_name, op);
-            // a global's attributes (`relocs`) record edges from this global to its targets
+            // what its own attributes name (a function's `contract_pre`, a global's `relocs`) is used where it is
             refs_of(module, ctx, op, no_sym_ref_attrs, inside.entry(op).or_default());
             Some(op)
         } else {
@@ -313,6 +309,18 @@ mod tests {
             !text.contains("@dead_top") && !text.contains("@island"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn what_a_live_function_names_in_its_own_attributes_stays() {
+        let src = format!(
+            "func.func private @named{BODY}func.func private @by_the_dead{BODY}\
+             func.func @main(%x: i32) -> i32 attributes {{other = @named}} {{\n func.return %x : i32\n}}\n\
+             func.func private @dead(%x: i32) -> i32 attributes {{other = @by_the_dead}} {{\n func.return %x : i32\n}}"
+        );
+        let text = after(&src, CHECKED);
+        assert!(text.contains("func.func private @named"), "{text}");
+        assert!(!text.contains("@dead") && !text.contains("@by_the_dead"), "{text}");
     }
 
     #[test]
