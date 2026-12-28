@@ -2985,10 +2985,10 @@ impl<'a> Desugarer<'a> {
                 }
                 Ok(self.node(Kind::Yield(v), self.s.types.unit(), n))
             }
-            // `pre c`: checked on entry in every build, until a checker has proved it
+            // `pre c`: checked on entry, unless the build leaves contracts out or a checker has proved it
             K::Pre => {
                 let cond = self.expr(t.child(n, 0))?;
-                let check = self.node(Kind::Assert { cond, msg: None, loc: None, labels: Box::default(), clause: Some("contract.requires"), stripped: false }, unit, n);
+                let check = self.node(Kind::Assert { cond, msg: None, loc: None, labels: Box::default(), clause: Some("contract.requires"), stripped: !self.s.build.contracts }, unit, n);
                 // the function's own `pre` is its caller's promise; one spliced in is this function's to keep
                 if self.inline_frames.is_empty() {
                     self.contract.push(check);
@@ -3021,7 +3021,7 @@ impl<'a> Desugarer<'a> {
                 let local = self.local(binder, ty);
                 let entry = self.keep_olds(t.child(n, 1))?;
                 let cond = self.expr(t.child(n, 1))?;
-                let kind = Kind::Assert { cond, msg: None, loc: None, labels: Box::default(), clause: Some("contract.ensures"), stripped: false };
+                let kind = Kind::Assert { cond, msg: None, loc: None, labels: Box::default(), clause: Some("contract.ensures"), stripped: !self.s.build.contracts };
                 let check = self.node(kind, unit, n);
                 self.posts.push((local, check));
                 // a spliced callee's `old`s are read where it is entered, outside its body, so that its `post` sees them

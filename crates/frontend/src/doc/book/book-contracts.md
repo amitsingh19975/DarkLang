@@ -1,6 +1,6 @@
 # Contracts
 
-A function states what it needs and what it gives back. Each clause is checked while the program runs, in release builds too, and a
+A function states what it needs and what it gives back. Each clause is checked while the program runs, in release builds too (unless `contracts` is off), and a
 function that has one is also proved while compiling.
 
 ## pre and post
@@ -367,6 +367,12 @@ build. It looks at the program as it is built, so an assert that the build leave
 
 Only functions the program reaches are proved. `w.setVerifyUnused(true)` in `workspace.dk`, or `--verify-unused`, proves the
 rest; `w.setVerify(.all)` tries every function, and `.off` none.
+
+### Turning the run-time checks off
+
+`w.setContracts(.off)` in `workspace.dk`, or `--contracts off`, builds without the checks of `pre`, `post`, `invariant` and
+`decreases`: their conditions never run, and nothing is assumed from them. It is its own setting: `--safety off` leaves
+contracts checked, and `--verify` still proves them. A contract that nothing proves is then checked by nothing.
 
 The solver's answers are kept in `~/.dark/cache/proofs` for every project, so only a changed question is asked again.
 

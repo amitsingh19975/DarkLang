@@ -297,6 +297,8 @@ pub(crate) struct JobConfig {
     pub verify: i64,
     pub verify_unused: bool,
     pub unproven: i64,
+    /// `ContractMode`: 0 checks them, 1 leaves them out.
+    pub contracts: i64,
     pub fast_math_mask: u8,
     pub libs: i64,
     pub check_only: bool,
@@ -350,6 +352,7 @@ impl JobConfig {
             verify: job.verify,
             verify_unused: job.verify_unused,
             unproven: job.unproven,
+            contracts: job.contracts,
             fast_math_mask: job.fast_math_mask,
             libs: job.libs,
             check_only: job.check_only,
@@ -427,6 +430,7 @@ impl JobConfig {
             _ => dark_lang_frontend::workspace::Verify::Contracts,
         };
         build.verify_unused = self.verify_unused;
+        build.contracts = self.contracts != 1;
         build.unproven = match self.unproven {
             1 => dark_lang_frontend::workspace::Unproven::Warn,
             2 => dark_lang_frontend::workspace::Unproven::Error,

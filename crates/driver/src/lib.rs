@@ -403,6 +403,7 @@ struct CompileJob {
     verify: i64,
     verify_unused: bool,
     unproven: i64,
+    contracts: i64,
     fast_math_mask: u8,
     libs: i64,
     check_only: bool,
@@ -802,11 +803,13 @@ pub fn host(vm: &Vm, root: PathBuf, lib_dir: String) -> Result<Build, String> {
         let verify = args.get(7).ok_or("missing verify")?.int()?;
         let verify_unused = args.get(8).ok_or("missing verifyUnused")?.int()? != 0;
         let unproven = args.get(9).ok_or("missing unproven")?.int()?;
+        let contracts = args.get(10).ok_or("missing contracts")?.int()?;
         let mut guard = state.lock().expect("not poisoned");
         let job = guard.jobs.get_mut(id).ok_or("invalid build job id")?;
         job.verify = verify;
         job.verify_unused = verify_unused;
         job.unproven = unproven;
+        job.contracts = contracts;
         job.mode = mode;
         job.opt = opt;
         job.safety = safety;

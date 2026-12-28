@@ -4667,8 +4667,9 @@ pre r.hi <= limit
 }
 ```
 
-`cond` is any `bool` expression over the parameters and what is in scope (`context` included). It is checked on entry in every build,
-`--safety off` included (a verifier, once there is one, may drop a check it has proved). `pre` is a word only there. A body written `= expr` takes
+`cond` is any `bool` expression over the parameters and what is in scope (`context` included). It is checked on entry, in every build and
+whatever its safety checks are, unless the build says `contracts = .off` (`w.setContracts(.off)` in `workspace.dk`, `--contracts off` for one
+build); the verifier may drop a check it has proved. `pre` is a word only there. A body written `= expr` takes
 clauses too: `half :: fn(n: i64) -> i64 pre n > 0 = n / 2`.
 
 `post cond` is what the function owes, with `result` naming the returned value. It is checked wherever the function returns (`return`, `?`, the

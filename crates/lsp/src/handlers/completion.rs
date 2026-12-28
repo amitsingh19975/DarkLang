@@ -753,6 +753,7 @@ fn known_attr_doc(key: &str) -> &'static str {
         "liftUnchecked" => "this build leaves those asserts out, so the `post` checks stay",
         "debugCheck" => "a check only debug builds keep (`strip-checks`)",
         "safetyCheck" => "a check only builds with safety checks keep (`strip-checks`)",
+        "contractCheck" => "a contract clause's check, which `contracts = .off` leaves out (`strip-checks`)",
         "nounwind" => "function never unwinds (LLVM passthrough)",
         "noreturn" => "function never returns (LLVM passthrough)",
         "pure" => "pure function (LLVM memory(none)/memory(read))",

@@ -752,8 +752,13 @@ impl LowerSession {
             verify_contracts(&mut built, functions, s.build.proof_cache.clone(), s.build.verify_report, &s.consumer).map_err(LowerStop::Fail)?;
         }
         // every check is written into the IR; the ones this build leaves out go now, after any proofs of them
-        if !s.build.safety_checks || !s.build.keeps_debug_checks() {
-            strip_checks(&mut built, !s.build.safety_checks, &s.consumer).map_err(LowerStop::Fail)?;
+        if !s.build.safety_checks || !s.build.keeps_debug_checks() || !s.build.contracts {
+            let pass = dark_lang_dil::parser::passes::StripChecksPass {
+                safety: !s.build.safety_checks,
+                keep_debug: s.build.keeps_debug_checks(),
+                contracts: !s.build.contracts,
+            };
+            strip_checks(&mut built, pass, &s.consumer).map_err(LowerStop::Fail)?;
         }
         // of the checks that stay, the ones that cannot fail (after stripping: a check left out says nothing)
         if s.build.check_elim != CheckElim::Off || s.build.unproven != Unproven::Ignore {
@@ -950,10 +955,10 @@ fn verify_contracts(built: &mut Built, functions: Vec<String>, cache: Option<std
 }
 
 /// Takes out the checks that were emitted only to be proved.
-fn strip_checks(built: &mut Built, safety: bool, consumer: &Arc<dyn Consumer>) -> Result<(), String> {
+fn strip_checks(built: &mut Built, pass: dark_lang_dil::parser::passes::StripChecksPass, consumer: &Arc<dyn Consumer>) -> Result<(), String> {
     let codes = dark_lang_diagnostics::code_registry();
     let mut manager = PassManager::new();
-    manager.add(dark_lang_dil::parser::passes::StripChecksPass { safety });
+    manager.add(pass);
     manager
         .run(&built.ctx, &mut built.module, consumer, &codes)
         .map(|_| ())
@@ -2214,11 +2219,14 @@ impl Lowerer {
         for (key, value) in crate::types::header::fact_attrs(h.loans, &h.semantics, &h.contract) {
             f.attr(key, Attr::str(&value));
         }
-        if let Some(facts) = fx.semantic_facts(&h.pre, false) {
-            f.attr("assumes", Attr::str(&facts));
-        }
-        if let Some(facts) = fx.semantic_facts(&h.post, true) {
-            f.attr("ensures", Attr::str(&facts));
+        // (a clause the build doesn't check promises nothing either)
+        if s.build.contracts {
+            if let Some(facts) = fx.semantic_facts(&h.pre, false) {
+                f.attr("assumes", Attr::str(&facts));
+            }
+            if let Some(facts) = fx.semantic_facts(&h.post, true) {
+                f.attr("ensures", Attr::str(&facts));
+            }
         }
         if s.well_known.unreachable == Some(inst.f) {
             f.attr(CLAIMS_UNREACHABLE, Attr::unit());

@@ -10,6 +10,7 @@
 use crate::parser::{
     ir::{
         attr::AttrValue,
+        context::Context,
         flags::OpFlags,
         ids::{OpId, RegionId},
         loc::TokenSpanIndex,
@@ -18,13 +19,17 @@ use crate::parser::{
         walk::ops_under,
     },
     pass::{Editor, Pass, PassCx, PassResult},
-    passes::simplify_cfg::simplify_region,
+    passes::simplify_cfg::{CHECK_GUARDS, simplify_region},
 };
 
 #[derive(Clone, Default)]
 pub struct StripChecksPass {
-    /// Whether the `safetyCheck` ones go too; else only the `debugCheck` ones do.
+    /// Whether the `safetyCheck` ones go too.
     pub safety: bool,
+    /// Whether the `debugCheck` ones stay.
+    pub keep_debug: bool,
+    /// Whether contracts go: what is tagged `contractCheck`, and every region a loop's header checks in (`loopChecks`).
+    pub contracts: bool,
 }
 
 impl Pass for StripChecksPass {
@@ -39,24 +44,38 @@ impl Pass for StripChecksPass {
             .filter(|&op| {
                 let Some(AttrValue::Dict(items, _)) = ctx.get_attr(module.op(op).attrs) else { return false };
                 let has = |key: &str| items.iter().any(|(k, _)| module.get_string(*k) == key);
-                has("debugCheck") || self.safety && has("safetyCheck")
+                !self.keep_debug && has("debugCheck") || self.safety && has("safetyCheck") || self.contracts && has("contractCheck")
             })
             .map(|op| (op, module.get_string(module.op(op).name).to_owned()))
             .collect();
-        if tagged.is_empty() {
+        let loops: Vec<OpId> = if self.contracts { loop_check_regions(module, ctx, target) } else { Vec::new() };
+        if tagged.is_empty() && loops.is_empty() {
             return Ok(());
         }
         let ctx = cx.ctx_shared();
         let mut editor = cx.edit()?;
         // the function bodies that lose a check, and may have blocks and regions left with nothing to hold
         let mut bodies = ahash::AHashSet::new();
+        for op in loops {
+            bodies.extend(body_of(editor.module(), op));
+            editor.erase_op(op);
+        }
         for (op, name) in tagged {
+            // (what was inside a loop's checks went with them)
+            if !editor.module().op(op).parent.is_valid() {
+                continue;
+            }
             if name == "cf.assert" {
                 bodies.extend(body_of(editor.module(), op));
                 erase_with_inputs(&mut editor, op);
             } else if name == "arith.constant" {
                 let off = ctx.intern_attr(AttrValue::Bool(false, TokenSpanIndex::INVALID));
                 editor.set_attr(ctx, op, "value", off);
+                // (no longer a guard yet to be decided: the branch on it folds)
+                for tag in CHECK_GUARDS {
+                    editor.remove_attr(ctx, op, tag);
+                }
+                bodies.extend(body_of(editor.module(), op));
             } else {
                 editor.remove_attr(ctx, op, "overflowFlags");
                 editor.remove_attr(ctx, op, "debugCheck");
@@ -67,6 +86,22 @@ impl Pass for StripChecksPass {
         }
         Ok(())
     }
+}
+
+/// The regions under `target` that a loop's header checks its `invariant`, `decreases` and `increases` in.
+fn loop_check_regions(module: &Module, ctx: &Context, target: OpId) -> Vec<OpId> {
+    let marked = |op: OpId| {
+        let Some(AttrValue::Dict(items, _)) = ctx.get_attr(module.op(op).attrs) else { return false };
+        items.iter().any(|(k, _)| module.get_string(*k) == "loopChecks")
+    };
+    ops_under(module, target)
+        .into_iter()
+        .filter(|&op| module.get_string(module.op(op).name) == "scf.execute_region")
+        .filter(|&op| {
+            let first = module.op(op).regions.first().and_then(|&r| module.region(r).blocks.first()).and_then(|&b| module.block_ops(b).next());
+            first.is_some_and(marked)
+        })
+        .collect()
 }
 
 /// The body of the function `op` is in: the nearest region around it that is one.

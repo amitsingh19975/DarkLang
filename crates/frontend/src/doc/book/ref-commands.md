@@ -31,6 +31,7 @@ A `build.dk` may add commands of its own, which `dark --help` lists.
 | `--safety auto\|on\|off` | run-time safety checks |
 | `--verify contracts\|all\|off` | which functions are proved (those with a contract by default) |
 | `--verify-unused` | prove the functions nothing calls too |
+| `--contracts check\|off` | whether contracts are checked as the program runs (`check` by default) |
 | `--verify-report` | print what the proofs rely on without proving it |
 | `--unproven ignore\|warn\|error` | what to do about an `assert` that cannot be shown to always hold (`ignore` by default) |
 | `--check-elim[=trap]` | delete the checks that cannot fail; `trap` keeps them and panics naming the prover if one does (experimental) |

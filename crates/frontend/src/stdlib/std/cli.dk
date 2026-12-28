@@ -38,7 +38,7 @@ use std.core.str.{ str }
 use std.core.fmt.{ Display, Writer, Format }
 use std.core.compiler.{
     BuildMode, OptLevel, Libs,
-    SafetyMode, VerifyMode, UnprovenMode, LtoMode, CodeModel, RelocModel, FramePointerMode, DebugInfoLevel,
+    SafetyMode, VerifyMode, UnprovenMode, ContractMode, LtoMode, CodeModel, RelocModel, FramePointerMode, DebugInfoLevel,
     Linker, FastMathSpec, DocFormat,
 }
 use std.core.dyn.{ Dyn }
@@ -381,6 +381,18 @@ extend UnprovenMode: Field {
         if text == "warn" { self = .warn; return .ok(()) }
         if text == "error" { self = .error; return .ok(()) }
         return .err("expected ignore, warn, or error")
+    }
+    flag :: fn() -> bool = false
+    required :: fn() -> bool = true
+}
+
+extend ContractMode: Field {
+    empty :: fn() -> Self = .check
+    @borrows(text)
+    accept :: fn(inout self, text: str) -> () ! str {
+        if text == "check" || text == "on" { self = .check; return .ok(()) }
+        if text == "off" { self = .off; return .ok(()) }
+        return .err("expected check or off")
     }
     flag :: fn() -> bool = false
     required :: fn() -> bool = true

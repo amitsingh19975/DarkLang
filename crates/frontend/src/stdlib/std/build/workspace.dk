@@ -28,7 +28,7 @@ use.export std.core.compiler.{
     Arch, Os, OsFamily, Env, Abi, Endian, Target, NativeSimd, FastMath, BuildInfo,
     target, host, info, inComptime, define,
     BuildMode, OptLevel, OutputKind, InfoLevel, Libs, GpuBackend,
-    TestOptions, FmtOptions, DocFormat, DocOptions, SafetyMode, VerifyMode, UnprovenMode, LtoMode, CodeModel, RelocModel,
+    TestOptions, FmtOptions, DocFormat, DocOptions, SafetyMode, VerifyMode, UnprovenMode, ContractMode, LtoMode, CodeModel, RelocModel,
     FramePointerMode, DebugInfoLevel, FastMathSpec, LlvmConfig, Backend, Linker,
     LinkKind, LinkSpec, LinkOptions, CLibConfig, SwiftLibConfig, GitSource, DepSource, DepSpec, PackageOption, Permission,
     BuildPhase, DeclKind, EventKind, Change, Event, Job, Command, projectRoot, fail,
@@ -176,6 +176,8 @@ CompileOptions :: struct {
     verifyUnused: bool = false,
     /// What to do about an `assert` that cannot be shown to always hold.
     unproven: UnprovenMode = .ignore,
+    /// Whether contracts are checked as the program runs.
+    contracts: ContractMode = .check,
 }
 
 extend CompileOptions {
@@ -193,6 +195,7 @@ extend CompileOptions {
         verify = .contracts,
         verifyUnused = false,
         unproven = .ignore,
+        contracts = .check,
     }
 
     /// Returns the output subfolder name for the active build mode (`"debug"`, `"release"`, `"profile"`, `"test"`).
@@ -368,6 +371,8 @@ BuildFlags :: struct {
     verifyUnused: bool = false,
     /// What to do about an `assert` that cannot be shown: `ignore`, `warn`, or `error`.
     unproven: Option(UnprovenMode) = .none,
+    /// Whether contracts are checked as the program runs: `check` or `off`.
+    contracts: Option(ContractMode) = .none,
     /// Floating-point fast-math flags (`fast`, `none`, or comma list: `nnan,nsz,...`).
     fastMath: Option(FastMathSpec) = .none,
     /// Implicit prelude: `std`, `core`, or `none`.
@@ -409,6 +414,43 @@ BuildFlags :: struct {
     /// Define a compile-time constant `NAME=VALUE` (repeatable).
     #[cli.opt(short = 'D', valueName = "NAME=VALUE")]
     define: Vec(str),
+}
+
+extend BuildFlags {
+    /// Puts what the command line says about how to compile into `opts`.
+    applyTo :: fn(in self, inout opts: CompileOptions) {
+        if self.release { opts.mode = .release }
+        if self.mode is .some(m) { opts.mode = m }
+        if self.opt is .some(o) { opts.opt = .some(o) }
+        if self.target is .some(t) { opts.target = t }
+        if self.safety is .some(s) { opts.safety = s }
+        if self.verify is .some(v) { opts.verify = v }
+        if self.verifyUnused { opts.verifyUnused = true }
+        if self.unproven is .some(u) { opts.unproven = u }
+        if self.contracts is .some(c) { opts.contracts = c }
+        if self.fastMath is .some(fm) { opts.fastMath = fm }
+        if self.lib is .some(l) { opts.libs = l }
+        if self.check { opts.checkOnly = true }
+
+        match opts.backend {
+            .llvm(llvm) => {
+                cfg := llvm
+                if self.lto is .some(lto) { cfg.lto = lto }
+                if self.cpu is .some(c) { cfg.cpu = .some(c) }
+                if self.codeModel is .some(cm) { cfg.codeModel = cm }
+                if self.relocModel is .some(rm) { cfg.relocModel = rm }
+                if self.framePointer is .some(fp) { cfg.framePointer = fp }
+                if self.debugInfo is .some(di) { cfg.debugInfo = di }
+                if self.inlineThreshold is .some(t) { cfg.inlineThreshold = .some(t) }
+                opts.backend = .llvm(cfg)
+            }
+        }
+
+        if self.linker is .some(lk) { opts.link.linker = lk }
+        if self.sysroot is .some(sr) { opts.link.sysroot = .some(sr) }
+        if self.strip { opts.link.strip = true }
+        if self.gcSections { opts.link.gcSections = true }
+    }
 }
 
 /// Heap allocation metadata for a non-ZST plugin stored in [`Workspace.plugins`].
@@ -1152,6 +1194,11 @@ extend Workspace {
         self.options.verifyUnused = verifyUnused
     }
 
+    /// Sets whether contracts are checked as the program runs ([`ContractMode`]).
+    setContracts :: fn(inout self, contracts: ContractMode) {
+        self.options.contracts = contracts
+    }
+
     /// Sets what is done about an `assert` that cannot be shown ([`UnprovenMode`]).
     setUnproven :: fn(inout self, unproven: UnprovenMode) {
         self.options.unproven = unproven
@@ -1349,41 +1396,18 @@ extend Workspace {
 
     /// Applies parsed [`BuildFlags`] onto this workspace's options, defines, links, and output override.
     applyBuildFlags :: fn(inout self, flags: BuildFlags) {
+        // (an artifact took its options when it was added, and the command line is said after that)
         opts := self.options
-        if flags.release { opts.mode = .release }
-        if flags.mode is .some(m) { opts.mode = m }
-        if flags.opt is .some(o) { opts.opt = .some(o) }
-        if flags.target is .some(t) { opts.target = t }
-        if flags.safety is .some(s) { opts.safety = s }
-        if flags.verify is .some(v) { opts.verify = v }
-        if flags.verifyUnused { opts.verifyUnused = true }
-        if flags.unproven is .some(u) { opts.unproven = u }
-        if flags.fastMath is .some(fm) { opts.fastMath = fm }
-        if flags.lib is .some(l) { opts.libs = l }
-        if flags.check { opts.checkOnly = true }
-
-        match opts.backend {
-            .llvm(llvm) => {
-                cfg := llvm
-                if flags.lto is .some(lto) { cfg.lto = lto }
-                if flags.cpu is .some(c) { cfg.cpu = .some(c) }
-                if flags.codeModel is .some(cm) { cfg.codeModel = cm }
-                if flags.relocModel is .some(rm) { cfg.relocModel = rm }
-                if flags.framePointer is .some(fp) { cfg.framePointer = fp }
-                if flags.debugInfo is .some(di) { cfg.debugInfo = di }
-                if flags.inlineThreshold is .some(t) { cfg.inlineThreshold = .some(t) }
-                opts.backend = .llvm(cfg)
-            }
+        flags.applyTo(&opts)
+        self.options = opts
+        for i in 0..self.artifacts.len() {
+            own := self.artifacts[i].options
+            flags.applyTo(&own)
+            self.artifacts[i].options = own
         }
         for i in 0..flags.llvmArg.len() {
             self.addLlvmArg(flags.llvmArg[i])
         }
-
-        if flags.linker is .some(lk) { opts.link.linker = lk }
-        if flags.sysroot is .some(sr) { opts.link.sysroot = .some(sr) }
-        if flags.strip { opts.link.strip = true }
-        if flags.gcSections { opts.link.gcSections = true }
-        self.options = opts
 
         for i in 0..flags.link.len() {
             self.link(flags.link[i])
@@ -1606,6 +1630,7 @@ compileArtifactWithPkg :: fn(
         verify = opts.verify,
         verifyUnused = opts.verifyUnused,
         unproven = opts.unproven,
+        contracts = opts.contracts,
     )
     pkg.applyToJob(job)
 
@@ -1732,7 +1757,7 @@ runTestSuite :: fn(
 
     job := Job.new()
     opts := artifact.options
-    job.setOptions(mode = opts.mode, safety = .on, fastMath = opts.fastMath, libs = opts.libs, verify = opts.verify, verifyUnused = opts.verifyUnused, unproven = opts.unproven)
+    job.setOptions(mode = opts.mode, safety = .on, fastMath = opts.fastMath, libs = opts.libs, verify = opts.verify, verifyUnused = opts.verifyUnused, unproven = opts.unproven, contracts = opts.contracts)
     job.setTest(testOpts)
     pkg.applyToJob(job)
     for i in 0..artifact.defines.len() {

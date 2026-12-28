@@ -2208,3 +2208,25 @@ build :: fn(w: inout b.Workspace) {
 
     let _ = std::fs::remove_dir_all(&base);
 }
+
+/// `contracts` is the build's own setting: off, a false `pre` stops nothing, in a native build as in any other.
+#[test]
+fn contracts_are_left_out_where_the_build_says_so() {
+    let build = |line: &str| {
+        format!("use std.build.{{ Workspace }}\n\nbuild :: fn(w: inout Workspace) {{\n{line}    _ = w.addExecutable(.{{ name = \"app\", entry = \"main.dk\" }})\n}}\n")
+    };
+    let main = "use std.io.{ println }\n\npos :: fn(n: i64) -> i64 pre n > 0 = n\n\nmain :: fn() { println(f\"got {pos(-1)}\") }\n";
+    // checked unless said otherwise, safety checks or not
+    let root = project("contracts_on", &[("build.dk", &build("    w.setSafety(.off)\n")), ("main.dk", main)]);
+    let said = dark(&root, &["run"]);
+    assert!(said.contains("pre n > 0") && !said.contains("got -1"), "{said}");
+    // the command line says it for one build
+    let said = dark(&root, &["run", "--contracts", "off"]);
+    assert!(said.contains("got -1"), "{said}");
+    std::fs::remove_dir_all(&root).ok();
+
+    let root = project("contracts_off", &[("build.dk", &build("    w.setContracts(.off)\n")), ("main.dk", main)]);
+    let said = dark(&root, &["run"]);
+    assert!(said.contains("got -1"), "{said}");
+    std::fs::remove_dir_all(&root).ok();
+}

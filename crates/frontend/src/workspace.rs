@@ -205,6 +205,9 @@ pub struct BuildConfig {
     pub link_libc: bool,
     /// Whether runtime safety checks (`assert`, bounds checks, overflow checks) are enabled.
     pub safety_checks: bool,
+    /// Whether `pre`, `post`, `invariant` and `decreases` are checked as the program runs (`contracts` in `workspace.dk`).
+    /// Off, their conditions never run and nothing is assumed from them; whether they are proved is `verify`'s to say.
+    pub contracts: bool,
     /// Which functions are proved.
     pub verify: Verify,
     /// Whether a function nothing calls is proved too (`verifyUnused` in `workspace.dk`).
@@ -245,6 +248,7 @@ impl BuildConfig {
             hot_reload: false,
             link_libc,
             safety_checks: Self::default_safety_checks(BuildMode::Debug),
+            contracts: true,
             verify: verify(),
             verify_unused: false,
             verify_report: VERIFY_REPORT.load(std::sync::atomic::Ordering::Relaxed),

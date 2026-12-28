@@ -29,13 +29,18 @@ fn run_unchecked(src: &str, n: i64) -> Result<i64, String> {
 
 /// `main` lowered, with its symbol, or the diagnostics.
 fn compile(src: &str, safety_checks: bool) -> Result<(Built, String), String> {
+    compile_as(src, safety_checks, true, Verify::Off)
+}
+
+fn compile_as(src: &str, safety_checks: bool, contracts: bool, verify: Verify) -> Result<(Built, String), String> {
     let consumer = StringConsumer::new();
     let mut fe = Frontend::new(consumer.clone());
     let core = fe.add_package("std");
     let mut config = BuildConfig::default();
     config.safety_checks = safety_checks;
-    // about what is trusted and what is checked as it runs, not what is proved
-    config.verify = Verify::Off;
+    config.contracts = contracts;
+    // (most of these are about what is trusted and what is checked as it runs, not what is proved)
+    config.verify = verify;
     fe.set_build_config(config);
     fe.set_workspace(Workspace::core(core));
     fe.add_dir_under(core, "core", std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/std/core")))
@@ -251,4 +256,52 @@ main :: fn(n: i32) -> i32 {{
     let report = errors(&program("", ("", "")));
     assert!(report.contains("E377"), "{report}");
     assert_eq!(run_unchecked(&program("@unsafe\n", ("unsafe { ", " }")), 3), Ok(3));
+}
+
+/// `main(n)` of a build with the safety checks off too, which says nothing about contracts.
+fn run_with_contracts(src: &str, n: i64, contracts: bool, verify: Verify) -> Result<i64, String> {
+    let (built, main) = compile_as(src, false, contracts, verify).unwrap_or_else(|report| panic!("{report}"));
+    let vm = Vm::new();
+    vm.add_built(&built).expect("loads");
+    match vm.call(&main, &[Value::Int(n)])? {
+        Value::Int(out) => Ok(out),
+        other => panic!("an integer, got {other:?}"),
+    }
+}
+
+#[test]
+fn contracts_are_checked_with_safety_off_and_never_run_with_contracts_off() {
+    // (each clause divides by `n`: were one run at all, 0 would trap)
+    let unproved = r#"
+half :: fn(n: i64) -> i64
+pre 10 / n > 0
+post 10 / result > 0
+= n / 2
+@inline
+spliced :: fn(n: i64) -> i64 pre n > 0 post result > 0 = n
+count :: fn(n: i64) -> i64 {
+    i: i64 = 0
+    while i < 3
+    invariant 10 / n > 100
+    {
+        i += 1
+    }
+    return i
+}
+main :: fn(n: i64) -> i64 = half(n) + spliced(n) + count(n)
+"#;
+    let unproved = format!("{PRELUDE}{unproved}");
+    assert_eq!(run_with_contracts(&unproved, 0, false, Verify::Off), Ok(3));
+    assert_eq!(run_with_contracts(&unproved, -8, false, Verify::Off), Ok(-9));
+    assert!(run_with_contracts(&unproved, -8, true, Verify::Off).is_err());
+
+    // the same where the callee is proved and its caller, which states nothing, is not
+    let proved = format!("{PRELUDE}pos :: fn(n: i64) -> i64 pre n > 0 post result > 0 = n\nmain :: fn(n: i64) -> i64 = pos(n)\n");
+    assert_eq!(run_with_contracts(&proved, -1, false, Verify::Contracts), Ok(-1));
+    assert!(run_with_contracts(&proved, -1, true, Verify::Contracts).is_err());
+
+    // what is proved is still proved
+    let wrong = format!("{PRELUDE}bad :: fn(n: i64) -> i64 post result > n = n\nmain :: fn(n: i64) -> i64 = bad(n)\n");
+    let said = compile_as(&wrong, true, false, Verify::Contracts).err().unwrap_or_default();
+    assert!(said.contains("E379"), "{said}");
 }

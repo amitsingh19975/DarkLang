@@ -1224,7 +1224,9 @@ impl<'a> FnCx<'a> {
                 true if self.single_block => Ok(None),
                 true => {
                     let i1 = b.i1();
-                    let on = b.op("arith.constant").attr("value", Attr::Bool(true)).attr("safetyCheck", Attr::unit()).result(i1).build();
+                    // (a clause goes with the contracts, an `assert` with the safety checks)
+                    let tag = if clause.is_some() { "contractCheck" } else { "safetyCheck" };
+                    let on = b.op("arith.constant").attr("value", Attr::Bool(true)).attr(tag, Attr::unit()).result(i1).build();
                     let (check, done) = (b.block(&[]), b.block(&[]));
                     b.cond_br(on.one(), (check, &[]), (done, &[]));
                     b.at(check);

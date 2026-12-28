@@ -20,7 +20,7 @@ Not covered: running out of memory or stack, timing, deadlock, floating-point pr
 
 | Piece | State |
 |---|---|
-| `pre`, `post` on functions | built: a run-time check in every build (`contract.requires` / `contract.ensures`); `old(x)` in `post` |
+| `pre`, `post` on functions | built: a run-time check unless the build has `contracts = .off` (`contract.requires` / `contract.ensures`); `old(x)` in `post` |
 | `forall`, `exists` | built as loops in `std.core.assert`, run like any call |
 | ranges in a bodiless declaration's clauses | built: trusted; the VM checks them, native code does not |
 | `@invariant` on structs | built: checked at construction and after writes, assumed on reads (section 6) |
@@ -209,7 +209,7 @@ Each of these is taken without proof. The build lists them (`--verify-report`), 
 Proved code may call a function that has no contract. Its result and everything it may write are arbitrary values, and it is
 listed as trusted not to panic.
 
-The `post` of a function that is not proved is assumed by its proved callers (decided 2026-12-25): it is checked in every build, so a wrong
+The `post` of a function that is not proved is assumed by its proved callers (decided 2026-12-25): it is checked unless contracts are off, so a wrong
 one stops the program before the result is used. The function is still listed as trusted not to panic. A declaration with no
 body is different, as native code does not check its clauses: its `post` is taken on trust and reported.
 
@@ -226,7 +226,7 @@ What the compiler takes as true without proof, and whether code with no `unsafe`
 | `builtin.integer.assume`, `newUnchecked` | no: both need `unsafe` |
 | `.to(T)` where `T` is a `within` range (`NonZero` too) | no: checked in every build, `--safety off` included |
 | a global passed by reference to a function that also uses it by name | no: `verify-ownership` refuses the call (`E378`), following calls, function values and trait objects, unless the bytes are provably apart (then no `noalias`) |
-| `pre`, `post` | no: checked in every build |
+| `pre`, `post` | no: checked, unless the build asks for `contracts = .off`, which assumes nothing from them |
 | `assume` | yes, by design: with safety checks off a false one is undefined behaviour |
 | `unreachable` | yes, by design: the same |
 | raw `#ir` with an assuming op | no: needs `unsafe` (`E294`), and an `fn.ir` holding one is `@unsafe` (`E377`) |
@@ -242,7 +242,7 @@ added later. The verifier runs before any pass that uses an assumption.
 ### Calls from code that is not proved
 
 A proved function's `pre` is a promise from its caller. A caller that is not proved has proved nothing, so that call keeps a run-time check of
-`pre`, in every build, including `--safety off`. A proved caller has proved it and skips the check. Today every call is checked, inside the
+`pre`, whatever the build's safety checks are, unless its contracts are off. A proved caller has proved it and skips the check. Today every call is checked, inside the
 callee; skipping it needs two entries to the function, or the check placed at each call that is not proved.
 
 ### Paths that end
@@ -258,6 +258,12 @@ never reached.
 is still satisfiable after it; if not, it is an error.
 
 ## 8. Where it runs
+
+`contracts` (`check`, the default, or `off`; `workspace.dk`) says whether clauses are checked as the program runs, apart from
+`verify`, which says what is proved, and from the safety checks. Off, `pre` and `post` conditions are lowered behind a
+constant tagged `contractCheck`, which `strip-checks` turns to `false` after the proofs, and each loop's `loopChecks` region
+goes whole; `simplify-cfg` leaves such a guard standing until then. No range is taken from a clause either. A contract that
+is not proved is then checked by nothing: a false one is not found.
 
 1. Built: the front end lowers `pre` to `contract.requires` at the top of the function and `post` to `contract.ensures` before each return,
    each with its condition as an `i1` operand, computed by the ordinary ops before it. A loop's `invariant`s are
@@ -364,7 +370,7 @@ interface in `crates/dil`.
 | What is assumed about such a type with safety checks off? | the invariant, only if every writer is proved or keeps the check; with no verifier yet that is nothing (section 6) |
 | May proved code call functions with no contract? | yes: results and writes are arbitrary, and the call is reported as trusted (section 7) |
 | What does a caller know about a proved function? | its contract only; `@inline` opts into the body (2026-12-25) |
-| Is the `post` of a function that is not proved assumed? | yes, it is checked at run time; a bodiless declaration's is trusted and reported (2026-12-25) |
+| Is the `post` of a function that is not proved assumed? | yes, it is checked at run time (unless contracts are off); a bodiless declaration's is trusted and reported (2026-12-25) |
 | Overflow inside a clause | a proof error; clauses use machine arithmetic (section 4) |
 | When do proofs run? | every build, cached (section 3) |
 | How do users get the solver? | it is part of the compiler (2026-12-25); Z3 only checks it in the tests |

@@ -15,6 +15,8 @@ use ahash::{AHashMap, AHashSet};
 
 use crate::parser::{
     ir::{
+        attr::AttrValue,
+        value::ValueDef,
         context::Context,
         ids::{BlockId, OpId, RegionId, ValueId},
         module::Module,
@@ -214,6 +216,15 @@ fn predecessors(module: &Module, region: RegionId) -> AHashMap<BlockId, Vec<(OpI
     into
 }
 
+/// The tags of a constant `true` that guards a check a build may leave out.
+pub(crate) const CHECK_GUARDS: [&str; 2] = ["safetyCheck", "contractCheck"];
+
+fn is_check_guard(module: &Module, ctx: &Context, cond: ValueId) -> bool {
+    let ValueDef::OpResult { op } = module.value(cond).def else { return false };
+    let Some(AttrValue::Dict(items, _)) = ctx.get_attr(module.op(op).attrs) else { return false };
+    items.iter().any(|(k, _)| CHECK_GUARDS.contains(&module.get_string(*k)))
+}
+
 /// `cf.cond_br` on a constant, or with one target and one list of arguments, is `cf.br`.
 fn fold_branches(ed: &mut Editor<'_>, ctx: &Context, region: RegionId) -> bool {
     let mut did = false;
@@ -229,7 +240,8 @@ fn fold_branches(ed: &mut Editor<'_>, ctx: &Context, region: RegionId) -> bool {
         }
         let cond = module.op(tail).operands[0].value;
         let m = Matchers::new(module, ctx);
-        let taken = match m.const_bool(cond) {
+        // (a guard `strip-checks` has yet to switch off reads `true`: folding it now would keep what it guards)
+        let taken = match m.const_bool(cond).filter(|_| !is_check_guard(module, ctx, cond)) {
             Some(true) => Some(0),
             Some(false) => Some(1),
             None => {

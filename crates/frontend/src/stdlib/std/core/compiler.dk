@@ -703,6 +703,15 @@ UnprovenMode :: enum: u8 {
     error,
 }
 
+/// Whether contracts (`pre`, `post`, `invariant`, `decreases`, `increases`) are checked as the program runs. What is proved
+/// is [`VerifyMode`]'s to say.
+ContractMode :: enum: u8 {
+    /// Checked, in every build.
+    check,
+    /// Never run, and nothing is assumed from them.
+    off,
+}
+
 /// Link-time optimization mode for the LLVM backend.
 LtoMode :: enum: u8 {
     /// No link-time optimization.
@@ -1154,6 +1163,7 @@ extend Job {
         verify: VerifyMode = .contracts,
         verifyUnused: bool = false,
         unproven: UnprovenMode = .ignore,
+        contracts: ContractMode = .check,
     )
 
     /// Configures the LLVM code-generation backend directly from a typed [`LlvmConfig`].
