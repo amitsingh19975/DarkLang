@@ -19,7 +19,7 @@ pub(crate) mod fuzz;
 mod terms;
 
 use ahash::{AHashMap, AHashSet};
-use dark_lang_common::index::Index as _;
+use dark_lang_common::{index::Index as _, value_store::StringLiteralId};
 use dark_lang_diagnostics::errors::diganostic_error::UnprovenAssert;
 use rayon::prelude::*;
 
@@ -32,7 +32,7 @@ use crate::parser::{
     ir::{
         attr::AttrValue,
         context::Context,
-        ids::{BlockId, OpId, RegionId, TypeId, ValueId},
+        ids::{AttrId, BlockId, OpId, RegionId, TypeId, ValueId},
         loc::TokenSpanIndex,
         module::Module,
         types::Type,
@@ -272,10 +272,15 @@ enum Key {
     Expr(u32, Expr),
     /// With the range it was shown to have, which is its own at each place.
     Arith(&'static str, u32, Vn, Vn, u128, u128),
-    Cast(bool, u32, Vn),
+    /// A conversion, with the range it was shown to have where the number stays the same (else the whole of its width).
+    Cast(bool, u32, Vn, u128, u128),
     Length(Vn),
-    Load(u32, Vn, u32),
+    /// A load: the memory it reads, its address and indices, and the type read.
+    Load(u32, Vec<Vn>, u32),
     Part(Vn, u32),
+    /// An address or a part of a value: an op that only computes it, its attributes, operands and type. (The same, however often
+    /// it is written again: a field read twice is one value where nothing was written between.)
+    Read(StringLiteralId, AttrId, Vec<Vn>, u32),
 }
 
 /// A way into a block or out of a region: the state, and the values handed over.
@@ -383,6 +388,14 @@ impl<'a> Walk<'a> {
                 v
             }
         }
+    }
+
+    /// The value of `op`, which computes `result` from `operands` alone.
+    fn read(&mut self, op: OpId, operands: &[ValueId], result: ValueId) -> Vn {
+        let from = self.env_of(operands);
+        let data = self.module.op(op);
+        let (width, ty) = (self.width(result), self.module.value(result).ty.base().value() as u32);
+        self.number(Key::Read(data.name, data.attrs, from, ty), |values| values.any(width))
     }
 
     fn expr(&mut self, width: u32, expr: Expr) -> Vn {
@@ -699,7 +712,8 @@ impl<'a> Walk<'a> {
                     Some(AttrValue::List(at, _) | AttrValue::DenseArray { values: at, .. }) => at.first().and_then(|v| integer(self.module, self.ctx, v)),
                     _ => None,
                 };
-                at.and_then(|at| self.numbered.get(&Key::Part(pair, at as u32)).copied())
+                let part = at.and_then(|at| self.numbered.get(&Key::Part(pair, at as u32)).copied());
+                part.or_else(|| results.first().map(|&r| self.read(op, &operands, r)))
             }
             // (an index goes into a slice's `[]` as an array of one)
             "struct.make" | "array.make" => {
@@ -713,7 +727,11 @@ impl<'a> Walk<'a> {
             "struct.extract" | "array.extract" if operands.len() == 1 => {
                 let whole = self.of(operands[0]);
                 let at = self.position(op, self.module.value(operands[0]).ty);
-                at.and_then(|at| self.numbered.get(&Key::Part(whole, at)).copied()).filter(|&v| self.values.width(v) == width)
+                let part = at.and_then(|at| self.numbered.get(&Key::Part(whole, at)).copied()).filter(|&v| self.values.width(v) == width);
+                part.or_else(|| results.first().map(|&r| self.read(op, &operands, r)))
+            }
+            "llvm.getelementptr" | "memref.as_ptr" | "memref.from_ptr" | "memref.subview" | "memref.field" | "gen.cast" if results.len() == 1 => {
+                Some(self.read(op, &operands, results[0]))
             }
             "memref.dim" if operands.len() == 2 => {
                 let memref = self.of(operands[0]);
@@ -730,10 +748,10 @@ impl<'a> Walk<'a> {
                 state.slots.insert(operands[1], value);
                 return;
             }
-            "llvm.load" | "memref.load" if operands.len() == 1 => {
+            "llvm.load" | "memref.load" if !operands.is_empty() => {
                 // a load is the one before it while nothing was written between; not so for one that says other threads write
                 let shared = ["volatile_", "volatile", "atomic", "ordering"].iter().any(|k| attr(self.module, self.ctx, op, k).is_some());
-                let address = self.of(operands[0]);
+                let address = self.env_of(&operands);
                 let memory = state.memory;
                 let ty = results.first().map_or(0, |&r| self.module.value(r).ty.base().value() as u32);
                 (!shared).then(|| self.number(Key::Load(memory, address, ty), |values| values.any(width)))
@@ -862,10 +880,10 @@ impl<'a> Walk<'a> {
         let natural = from > 0 && hi <= max_of(from) >> 1;
         let fits = from > 0 && if width > from { !signed || natural } else { hi <= max_of(width) };
         if fits {
-            // (the range depends on where this is reached, so it is a value of its own there)
-            return self.values.ranged(width, lo, hi);
+            // (the range depends on where this is reached: the same conversion is one value where it has the same range)
+            return self.number(Key::Cast(signed, width, a, lo, hi), |values| values.ranged(width, lo, hi));
         }
-        self.number(Key::Cast(signed, width, a), |values| values.any(width))
+        self.number(Key::Cast(signed, width, a, 0, max_of(width)), |values| values.any(width))
     }
 
     fn arithmetic(&mut self, name: &str, width: u32, operands: Vec<Vn>, state: &mut State) -> Vn {
@@ -1009,6 +1027,35 @@ mod tests {
         };
         assert_eq!(loops(""), 0);
         assert_eq!(loops(" memref.store %i, %s[] : memref<i32>\n"), 1);
+    }
+
+    /// An address or a field written twice is one value, so what is checked of the first read is known of the second.
+    #[test]
+    fn the_same_address_or_field_read_again_is_the_same_value() {
+        // two reads through `first` and `second`, with `between` in between: the checks left of the two
+        let twice = |first: &str, between: &str, second: &str| {
+            left(&format!(
+                "func.func @f(%p: !llvm.ptr, %m: memref<4xi32>, %s: !llvm.struct<(i32, i32)>, %i: i32, %j: i32, %x: index, %y: index) {{\n {first}\n %c = arith.cmpi ult, %i, %a : i32\n \
+                 cf.assert %c, \"x\"\n {between}\n {second}\n %d = arith.cmpi ult, %i, %b : i32\n cf.assert %d, \"y\"\n func.return\n}}"
+            ))
+        };
+        let gep = |out: &str, at: &str| format!("%g{out} = llvm.getelementptr %p[{at}] : (!llvm.ptr, i32) -> !llvm.ptr, i32\n %{out} = llvm.load %g{out} : !llvm.ptr -> i32");
+        let element = |out: &str, at: &str| format!("%{out} = memref.load %m[{at}] : memref<4xi32>");
+        let part = |out: &str, at: u32| format!("%{out} = llvm.extractvalue %s[{at}] : !llvm.struct<(i32, i32)>");
+        assert_eq!(twice(&gep("a", "%j"), "", &gep("b", "%j")), 1);
+        assert_eq!(twice(&gep("a", "%j"), "", &gep("b", "%i")), 2);
+        assert_eq!(twice(&gep("a", "%j"), "llvm.store %j, %p : i32, !llvm.ptr", &gep("b", "%j")), 2);
+        assert_eq!(twice(&element("a", "%x"), "", &element("b", "%x")), 1);
+        assert_eq!(twice(&element("a", "%x"), "", &element("b", "%y")), 2);
+        // and at an index converted again
+        let at = |out: &str, from: &str| format!("%k{out} = arith.index_castui {from} : i32 to index\n %{out} = memref.load %m[%k{out}] : memref<4xi32>");
+        assert_eq!(twice(&at("a", "%j"), "", &at("b", "%j")), 1);
+        assert_eq!(twice(&at("a", "%j"), "", &at("b", "%i")), 2);
+        assert_eq!(twice(&element("a", "%x"), "memref.store %j, %m[%y] : memref<4xi32>", &element("b", "%x")), 2);
+        assert_eq!(twice(&part("a", 0), "", &part("b", 0)), 1);
+        assert_eq!(twice(&part("a", 0), "", &part("b", 1)), 2);
+        // (a value does not change, whatever is written)
+        assert_eq!(twice(&part("a", 0), "llvm.store %j, %p : i32, !llvm.ptr", &part("b", 0)), 1);
     }
 
     #[test]

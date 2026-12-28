@@ -3,7 +3,8 @@
 //!
 //! The programs have integers of three widths, branches with joins, switches, early returns, loops of blocks, `scf` and
 //! `affine`, `scf` regions, calls of a helper, locals in memory (also written by a call), raw pointers, arrays and their
-//! lengths, structs, overflow intrinsics, and checks that sit close to what the branches and ranges around them say.
+//! lengths, elements and fields read twice, structs, overflow intrinsics, and checks that sit close to what the branches and
+//! ranges around them say.
 
 use std::fmt::Write as _;
 
@@ -64,6 +65,9 @@ struct Function {
     pointers: Vec<String>,
     /// Arrays of `i32` with a length known only when run.
     arrays: Vec<String>,
+    /// Four `i32`s behind a raw pointer and four in a memref, all written before anything reads them.
+    blocks: Vec<String>,
+    tables: Vec<String>,
     /// Inside the region of an `scf` loop, which is one block: nothing that branches may be written.
     straight: bool,
     /// Inside an `scf.execute_region` giving a value of this width: a way out yields, it does not return.
@@ -263,6 +267,20 @@ impl Function {
             self.line(&format!("llvm.store {first}, {pointer} : i32, !llvm.ptr"));
             self.pointers.push(pointer);
         }
+        for _ in 0..if self.contracts { 0 } else { rng.below(2) } {
+            let (four, block, table) = (self.number(4, 64), self.name("q"), self.name("t"));
+            self.line(&format!("{block} = llvm.alloca {four} x i32 : (i64) -> !llvm.ptr"));
+            self.line(&format!("{table} = memref.alloca() : memref<4xi32>"));
+            for at in 0..4 {
+                let (first, to) = (self.value(rng, 32), self.number(at, 32));
+                let element = self.element_of(&block, &to);
+                self.line(&format!("llvm.store {first}, {element} : i32, !llvm.ptr"));
+                let index = self.index_of(&to);
+                self.line(&format!("memref.store {first}, {table}[{index}] : memref<4xi32>"));
+            }
+            self.blocks.push(block);
+            self.tables.push(table);
+        }
         for _ in 0..if self.contracts { 0 } else { rng.below(3) } {
             // between 1 and 8 long
             let any = self.value(rng, 32);
@@ -342,6 +360,87 @@ impl Function {
                     self.memory(rng, calls);
                 }
             }
+        }
+    }
+
+    fn element_of(&mut self, block: &str, at: &str) -> String {
+        let name = self.name("g");
+        self.line(&format!("{name} = llvm.getelementptr {block}[{at}] : (!llvm.ptr, i32) -> !llvm.ptr, i32"));
+        name
+    }
+
+    fn index_of(&mut self, at: &str) -> String {
+        let name = self.name("x");
+        self.line(&format!("{name} = arith.index_castui {at} : i32 to index"));
+        name
+    }
+
+    /// One of four places.
+    fn place(&mut self, rng: &mut Rng) -> String {
+        let (any, three) = (self.value(rng, 32), self.number(3, 32));
+        self.binary("andi", &any, &three, 32)
+    }
+
+    /// A check of an element of a block or a table, and the same check of an element read again, its address written again:
+    /// the same place or another, maybe with a store between.
+    fn again(&mut self, rng: &mut Rng) {
+        if self.blocks.is_empty() {
+            return self.field_again(rng);
+        }
+        let raw = rng.one_in(2);
+        let from = rng.pick(if raw { &self.blocks } else { &self.tables }).clone();
+        let at = self.place(rng);
+        let left = self.value(rng, 32);
+        let predicate = *rng.pick(&PREDICATES);
+        for turn in 0..2 {
+            let here = if turn == 1 && rng.one_in(4) { self.place(rng) } else { at.clone() };
+            let held = if raw {
+                let element = self.element_of(&from, &here);
+                self.load_pointer(&element)
+            } else {
+                let (index, name) = (self.index_of(&here), self.name("m"));
+                self.line(&format!("{name} = memref.load {from}[{index}] : memref<4xi32>"));
+                name
+            };
+            let compared = Compared { width: 32, left: left.clone(), right: held };
+            let condition = self.compare(predicate, &compared);
+            self.check(&condition);
+            self.compared.push(compared);
+            if turn == 0 && rng.one_in(2) {
+                let (value, to) = (self.value(rng, 32), self.place(rng));
+                if raw {
+                    let element = self.element_of(&from, &to);
+                    self.line(&format!("llvm.store {value}, {element} : i32, !llvm.ptr"));
+                } else {
+                    let index = self.index_of(&to);
+                    self.line(&format!("memref.store {value}, {from}[{index}] : memref<4xi32>"));
+                }
+            }
+        }
+    }
+
+    /// A check of a field of a struct that is one of two, and the same check of a field read again.
+    fn field_again(&mut self, rng: &mut Rng) {
+        let ty = "struct<x: i32, y: i32>";
+        let mut made = Vec::new();
+        for _ in 0..2 {
+            let (a, b, whole) = (self.value(rng, 32), self.value(rng, 32), self.name("t"));
+            self.line(&format!("{whole} = struct.make {a}, {b} : {ty}"));
+            made.push(whole);
+        }
+        let (condition, either) = (self.condition(rng, 1), self.name("t"));
+        self.line(&format!("{either} = arith.select {condition}, {}, {} : {ty}", made[0], made[1]));
+        let left = self.value(rng, 32);
+        let predicate = *rng.pick(&PREDICATES);
+        let field = *rng.pick(&["x", "y"]);
+        for turn in 0..2 {
+            let field = if turn == 1 && rng.one_in(4) { *rng.pick(&["x", "y"]) } else { field };
+            let held = self.name("v");
+            self.line(&format!("{held} = struct.extract {either}, {field} : {ty}"));
+            let compared = Compared { width: 32, left: left.clone(), right: held };
+            let condition = self.compare(predicate, &compared);
+            self.check(&condition);
+            self.compared.push(compared);
         }
     }
 
@@ -504,7 +603,15 @@ impl Function {
                 let fine = self.binary("xori", &flag, &truth, 1);
                 self.check(&fine);
             }
-            match rng.below(36) {
+            match rng.below(40) {
+                36..=38 if !self.contracts => {
+                    self.again(rng);
+                    continue;
+                }
+                39 if !self.contracts => {
+                    self.field_again(rng);
+                    continue;
+                }
                 33..=35 if helper && self.contracts => {
                     self.call(rng);
                     continue;
