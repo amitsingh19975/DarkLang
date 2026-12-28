@@ -113,6 +113,15 @@ impl IrDialect for AffineDialect {
         ]
     }
 
+    fn mlir_needs_lowering(
+        &self,
+        ctx: &crate::parser::ir::context::Context,
+        module: &crate::parser::ir::module::Module,
+        op: crate::parser::ir::ids::OpId,
+    ) -> bool {
+        mlir::needs_lowering(ctx, module, op)
+    }
+
     /// An `affine.if` with no `else` has an empty `else` region in MLIR.
     fn mlir_region_count(
         &self,

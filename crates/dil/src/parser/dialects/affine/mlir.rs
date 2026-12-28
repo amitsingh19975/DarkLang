@@ -61,6 +61,48 @@ fn loop_operands(ctx: &Context, module: &Module, op: OpId) -> (LoopBound, LoopBo
     (lower, upper, carried)
 }
 
+/// Whether MLIR takes `value` as a dimension of an affine op: an argument or a value of the function's own body, an induction
+/// variable of an affine loop, a constant, or an `affine.apply` of such. DIL takes any `index`.
+fn dimension(module: &Module, value: ValueId) -> bool {
+    let owner = |block| module.region(module.block(block).parent).parent;
+    let named = |op: OpId| module.get_string(module.op(op).name);
+    match module.value(value).def {
+        ValueDef::BlockArg { block, index } => match named(owner(block)) {
+            "func.func" | "affine.parallel" => true,
+            // (not what an `affine.for` carries, which follows its induction variable)
+            "affine.for" => index == 0,
+            _ => false,
+        },
+        ValueDef::OpResult { op } => match named(op) {
+            "arith.constant" => true,
+            "affine.apply" => module.op(op).operands.iter().all(|u| dimension(module, u.value)),
+            _ => {
+                let block = module.op(op).parent;
+                block.is_valid() && named(owner(block)) == "func.func"
+            }
+        },
+        ValueDef::FuncParam { .. } => true,
+        ValueDef::Undefined => false,
+    }
+}
+
+/// Whether `op` has an index or a bound MLIR would reject, so that it is lowered to `scf` and `memref` first. Inlining can put a
+/// value inside a region that was an argument before.
+pub(super) fn needs_lowering(ctx: &Context, module: &Module, op: OpId) -> bool {
+    let operands = || module.op(op).operands.iter().map(|u| u.value);
+    let rejected = |values: Vec<ValueId>| values.into_iter().any(|v| !dimension(module, v));
+    match module.get_string(module.op(op).name) {
+        "affine.for" => {
+            let (lower, upper, _) = loop_operands(ctx, module, op);
+            rejected([lower.operands, upper.operands].concat())
+        }
+        "affine.load" | "affine.vector_load" => rejected(operands().skip(1).collect()),
+        "affine.store" | "affine.vector_store" => rejected(operands().skip(2).collect()),
+        "affine.apply" | "affine.if" => rejected(operands().collect()),
+        _ => false,
+    }
+}
+
 /// The operands MLIR gets for `op`, when they are not the ones the op has.
 pub(super) fn operands(ctx: &Context, module: &Module, op: OpId) -> Option<Vec<ValueId>> {
     if module.get_string(module.op(op).name) != "affine.for" {

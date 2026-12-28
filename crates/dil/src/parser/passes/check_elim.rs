@@ -80,19 +80,19 @@ impl Pass for CheckElimPass {
                 .filter(|&op| module.get_string(module.op(op).name) == "func.func" && !module.op(op).regions.is_empty())
                 .collect()
         };
-        // a check is where the helper that holds it is used. Only the functions that reach one are touched
-        let (with_checks, helpers) = {
+        // a check is where the helper that holds it is used. Only the functions that reach one are walked
+        let (with_checks, to_inline, helpers) = {
             let module = cx.module();
-            let mut reach = Reach { module, ctx: &ctx, symbols: &symbols, seen: AHashMap::new(), order: Vec::new(), helpers: AHashSet::new() };
+            let mut reach = Reach { module, ctx: &ctx, symbols: &symbols, seen: AHashMap::new(), order: Vec::new(), calls: AHashMap::new(), helpers: AHashSet::new() };
             for function in functions(module) {
                 reach.check(function, 0);
             }
-            (reach.order, reach.helpers)
+            reach.plan()
         };
         {
             let mut editor = cx.edit()?;
             // each after what it calls, so a helper is put together once and each call of it inlined once
-            for &function in &with_checks {
+            for &function in &to_inline {
                 let module = editor.module();
                 let calls: Vec<(OpId, OpId)> = ops_under(module, function)
                     .into_iter()
@@ -182,8 +182,10 @@ struct Reach<'a> {
     ctx: &'a Context,
     symbols: &'a SymbolTableInfo,
     seen: AHashMap<OpId, bool>,
-    /// The ones that do, each after those it calls.
+    /// Those that have a check or a call to inline, each after those it calls.
     order: Vec<OpId>,
+    /// The helpers each one calls.
+    calls: AHashMap<OpId, Vec<OpId>>,
     /// Those inlined somewhere, which are judged there and not on their own.
     helpers: AHashSet<OpId>,
 }
@@ -195,7 +197,7 @@ impl Reach<'_> {
         }
         // (a way round back to here finds nothing more than this visit will)
         self.seen.insert(function, false);
-        let mut has = false;
+        let (mut has, mut calls) = (false, Vec::new());
         for op in ops_under(self.module, function) {
             if self.module.get_string(self.module.op(op).name) == "cf.assert" || (self.module.unproven.is_some() && attr(self.module, self.ctx, op, USER_ASSERT).is_some()) {
                 has = true;
@@ -203,14 +205,30 @@ impl Reach<'_> {
                 && let Some(callee) = followed(self.module, self.ctx, self.symbols, op)
             {
                 self.helpers.insert(callee);
+                calls.push(callee);
                 has |= self.check(callee, depth + 1);
             }
         }
         self.seen.insert(function, has);
-        if has {
+        if has || !calls.is_empty() {
             self.order.push(function);
         }
+        self.calls.insert(function, calls);
         has
+    }
+
+    /// The functions with a check; those to inline into, which are them and every helper they reach, in the order to do it;
+    /// and the helpers.
+    fn plan(self) -> (Vec<OpId>, Vec<OpId>, AHashSet<OpId>) {
+        let with_checks: Vec<OpId> = self.order.iter().copied().filter(|f| self.seen[f]).collect();
+        // (a helper with no check of its own still has to be put together, or what it calls stays a call where it is used)
+        let mut reached: AHashSet<OpId> = with_checks.iter().copied().collect();
+        let mut rest = with_checks.clone();
+        while let Some(function) = rest.pop() {
+            rest.extend(self.calls.get(&function).into_iter().flatten().copied().filter(|&f| reached.insert(f)));
+        }
+        let to_inline = self.order.iter().copied().filter(|f| reached.contains(f)).collect();
+        (with_checks, to_inline, self.helpers)
     }
 }
 
@@ -965,6 +983,20 @@ mod tests {
     fn a_check_that_stays_holds_after_it() {
         let twice = "func.func @f(%i: i32, %n: i32) {\n %c = arith.cmpi ult, %i, %n : i32\n cf.assert %c, \"x\"\n %d = arith.cmpi ult, %i, %n : i32\n cf.assert %d, \"y\"\n func.return\n}";
         assert_eq!(left(twice), 1);
+    }
+
+    #[test]
+    fn what_a_helper_without_a_check_calls_is_inlined_too() {
+        let helper = |name: &str, body: &str| {
+            format!("func.func private @{name}(%k: i32) -> i32 attributes {{alwaysinline}} {{\n{body}\n func.return %r : i32\n}}\n")
+        };
+        let low = helper("low", " %seven = arith.constant 7 : i32\n %r = arith.andi %k, %seven : i32");
+        let mid = helper("mid", " %r = func.call @low(%k) : (i32) -> i32");
+        let top = helper("top", " %r = func.call @mid(%k) : (i32) -> i32");
+        let f = "func.func @f(%k: i32) {\n %r = func.call @top(%k) : (i32) -> i32\n %eight = arith.constant 8 : i32\n %c = arith.cmpi ult, %r, %eight : i32\n cf.assert %c, \"x\"\n func.return\n}\n";
+        // whichever comes first in the module
+        assert_eq!(left(&format!("{low}{mid}{top}{f}")), 0);
+        assert_eq!(left(&format!("{f}{top}{mid}{low}")), 0);
     }
 
     #[test]

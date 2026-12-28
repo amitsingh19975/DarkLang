@@ -391,7 +391,7 @@ fn precompute_aot_msl(ctx: &Arc<Context>, module: &mut dark_lang_dil::parser::ir
             let mut resolved = Vec::with_capacity(art.param_values.len());
             let mut all_ok = true;
             for &pv in &art.param_values {
-                if let Some(src) = resolve_aot_param(ctx, module, &gpu_mod, pv) {
+                if let Some(src) = resolve_aot_param(ctx, module, launches[id as usize], &gpu_mod, pv) {
                     resolved.push(src);
                 } else {
                     if std::env::var_os("DARK_GPU_DEBUG").is_some() {
@@ -422,43 +422,47 @@ fn precompute_aot_msl(ctx: &Arc<Context>, module: &mut dark_lang_dil::parser::ir
 fn resolve_aot_param(
     ctx: &Context,
     orig: &dark_lang_dil::parser::ir::module::Module,
+    launch: dark_lang_dil::parser::ir::ids::OpId,
     gpu_mod: &dark_lang_dil::parser::ir::module::Module,
     pv: dark_lang_dil::parser::ir::ids::ValueId,
 ) -> Option<dark_lang_dil::parser::passes::AotParamSource> {
-    use dark_lang_adt::arena::ArenaKey;
     use dark_lang_dil::parser::ir::attr::AttrValue;
     use dark_lang_dil::parser::ir::types::Type;
     use dark_lang_dil::parser::ir::value::ValueDef;
     use dark_lang_dil::parser::passes::AotParamSource;
 
-    if (pv.index() as usize) < orig.values.len() {
+    // a value of the original can be handed to the launch only if it is there at the launch. The same id in the clone is not
+    // enough: a freed slot is reused under a new generation, and the clone's passes move ops above where the original has them
+    let dominance = dark_lang_dil::parser::analysis::DominanceInfo::default();
+    let at_launch = |v| orig.values.contains(v) && dominance.value_dominates(orig, v, launch);
+
+    let def = match gpu_mod.value(pv).def {
+        ValueDef::OpResult { op } => Some(op),
+        _ => None,
+    };
+    // a number needs no value of the original at all
+    if let Some(op) = def
+        && gpu_mod.get_string(gpu_mod.op(op).name) == "arith.constant"
+        && let Some(AttrValue::Dict(items, _)) = ctx.get_attr(gpu_mod.op(op).attrs)
+        && let Some(n) = items.iter().find(|&&(k, _)| gpu_mod.get_string(k) == "value").and_then(|&(_, v)| {
+            let number = match ctx.get_attr(v) {
+                Some(AttrValue::Typed { value, .. }) => ctx.get_attr(*value),
+                other => other,
+            };
+            match number {
+                Some(AttrValue::Int(id, _)) => gpu_mod.get_int(*id),
+                _ => None,
+            }
+        })
+    {
+        return Some(AotParamSource::ConstI64(n as i64));
+    }
+    if at_launch(pv) {
         return Some(AotParamSource::Direct(pv));
     }
-    let ValueDef::OpResult { op } = gpu_mod.value(pv).def else {
-        return None;
-    };
+    let op = def?;
     let d = gpu_mod.op(op);
     match gpu_mod.get_string(d.name) {
-        "arith.constant" => {
-            if let Some(AttrValue::Dict(items, _)) = ctx.get_attr(d.attrs) {
-                for &(k, v) in items {
-                    if gpu_mod.get_string(k) == "value" {
-                        let iv = match ctx.get_attr(v) {
-                            Some(AttrValue::Int(id, _)) => gpu_mod.get_int(*id),
-                            Some(AttrValue::Typed { value, .. }) => match ctx.get_attr(*value) {
-                                Some(AttrValue::Int(id, _)) => gpu_mod.get_int(*id),
-                                _ => None,
-                            },
-                            _ => None,
-                        };
-                        if let Some(n) = iv {
-                            return Some(AotParamSource::ConstI64(n as i64));
-                        }
-                    }
-                }
-            }
-            None
-        }
         "array.extract" => {
             let arr_val = d.operands.first()?.value;
             let dim_idx = match ctx.get_attr(d.attrs) {
@@ -494,7 +498,7 @@ fn resolve_aot_param(
                 return None;
             }
             let memref = ad.operands.first()?.value;
-            if (memref.index() as usize) < orig.values.len()
+            if at_launch(memref)
                 && matches!(ctx.get_type(orig.value(memref).ty.base()), Some(Type::Memref { .. }))
             {
                 return Some(AotParamSource::MemRefDim { memref, dim: dim_idx });
@@ -506,7 +510,7 @@ fn resolve_aot_param(
                 let mut cur_ptr = gpu_mod.op(load_op).operands.first()?.value;
                 let mut deref_offsets_rev: Vec<Option<i64>> = Vec::new();
                 for _ in 0..4 {
-                    if (cur_ptr.index() as usize) < orig.values.len() {
+                    if at_launch(cur_ptr) {
                         deref_offsets_rev.reverse();
                         // Reconstruct the 1D dynamic memref type `memref<?xi8>` (only `sizes[dim]` is read by `memref.dim`,
                         // and `sizes` sits at the same struct offset for any 1D memref of the same rank).
@@ -573,7 +577,7 @@ fn resolve_aot_param(
         "llvm.load" => {
             let ptr = d.operands.first()?.value;
             let ty = gpu_mod.value(pv).ty;
-            if (ptr.index() as usize) < orig.values.len() {
+            if at_launch(ptr) {
                 return Some(AotParamSource::LoadScalar { ptr, ty });
             }
             None
@@ -620,4 +624,34 @@ pub fn lower_asserts(
     module: &mut dark_lang_dil::parser::ir::module::Module,
 ) -> Result<(), String> {
     run_passes(ctx, module, "lower-asserts")
+}
+
+#[cfg(test)]
+mod aot_param_tests {
+    use dark_lang_dil::parser::passes::AotParamSource;
+
+    /// The clone a kernel is compiled from may have a value above the launch that the original defines below it.
+    #[test]
+    fn a_launch_is_handed_only_what_is_there_at_the_launch() {
+        let compiled = super::compile(
+            "func.func @f(%n: index) -> index {\n %early = arith.addi %n, %n : index\n %here = arith.muli %early, %early : index\n \
+             %late = arith.subi %here, %n : index\n %eight = arith.constant 8 : index\n %r = arith.addi %late, %eight : index\n func.return %r : index\n}",
+        )
+        .expect("compiles");
+        let (ctx, module) = (&compiled.ctx, &compiled.module);
+        let made_by = |name: &str| {
+            module
+                .ops
+                .iter()
+                .find(|(_, op)| module.get_string(op.name) == name)
+                .map(|(id, op)| (id, op.results[0].0))
+                .expect(name)
+        };
+        let (here, _) = made_by("arith.muli");
+        let resolve = |value| super::resolve_aot_param(ctx, module, here, module, value);
+        let early = made_by("arith.addi").1;
+        assert!(matches!(resolve(early), Some(AotParamSource::Direct(v)) if v == early));
+        assert!(resolve(made_by("arith.subi").1).is_none());
+        assert!(matches!(resolve(made_by("arith.constant").1), Some(AotParamSource::ConstI64(8))));
+    }
 }
