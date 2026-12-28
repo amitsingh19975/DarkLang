@@ -774,3 +774,31 @@ fn a_view_out_of_a_global_reaches_what_cannot_write_it() {
     let writes = OUT_OF_A_GLOBAL.replace("show(s, quiet)", "show(s, change)");
     refused("global-view-written", &writes, "E378");
 }
+
+/// An f-string holds a view of what it shows while it is built, and the string built holds nothing of it: copying the bytes a
+/// closure reads is not keeping the closure.
+#[test]
+fn a_string_built_from_a_local_outlives_it() {
+    runs_clean(
+        "interpolated",
+        r#"use std.io.{ println }
+
+wrap :: fn(s: str) -> String {
+    local := String.from(s)
+    return f"a {local.view()}"
+}
+
+main :: fn() {
+    all := Vec(String).new()
+    for i in 0..3 {
+        local := String.from("x")
+        line := f"{local.view()}{i}"
+        all.push(line)
+    }
+    shown := wrap("b")
+    println(f"{shown.view()} {all.len()}")
+}
+"#,
+        "a b 3",
+    );
+}

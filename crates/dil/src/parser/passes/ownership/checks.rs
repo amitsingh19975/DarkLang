@@ -67,7 +67,7 @@ impl Checks<'_> {
 
     /// If `op` is a direct `func.call` whose callee declares `dereferenceable = N` on parameter `i`,
     /// returns `Some(N)` (`N > 0`).
-    fn call_param_dereferenceable(&self, op: OpId, i: usize) -> Option<i64> {
+    pub(super) fn call_param_dereferenceable(&self, op: OpId, i: usize) -> Option<i64> {
         let callee = self.callee_op(op)?;
         let AttrValue::List(items, _) =
             Matchers::new(self.module, self.ctx).attr(callee, "arg_attrs")?

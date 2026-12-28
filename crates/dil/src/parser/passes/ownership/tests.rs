@@ -285,6 +285,26 @@ fn the_same_field_twice_or_a_field_and_its_whole_conflict() {
     );
 }
 
+/// A struct in memory is passed by the address of a field, and its first field by its own address: what each parameter says it
+/// points at (`dereferenceable`) is what the callee reaches, so two that are apart are two arguments.
+#[test]
+fn addresses_into_one_slot_conflict_only_where_their_bytes_overlap() {
+    let program = |at: u32| {
+        format!(
+            "func.func private @two(!llvm.ptr {{borrow, dereferenceable = 16 : i64}}, !llvm.ptr {{mut, dereferenceable = 8 : i64}})
+func.func @f() {{
+  %one = arith.constant 1 : i64
+  %s = llvm.alloca %one x struct<a: i64, b: i64, c: i64> : (i64) -> !llvm.ptr
+  %p = llvm.getelementptr %s[{at}] {{inbounds}} : (!llvm.ptr) -> !llvm.ptr, i8
+  func.call @two(%p, %s) : (!llvm.ptr, !llvm.ptr) -> ()
+  func.return
+}}"
+        )
+    };
+    ok(&program(8));
+    fails(&program(4), "E166");
+}
+
 #[test]
 fn a_view_of_a_field_has_the_rights_of_its_whole_but_cannot_be_freed() {
     // read only whole: no write through the field

@@ -1,5 +1,21 @@
 use super::*;
 
+/// One side of [`reaches_alike`]: a value put into a call or an aggregate.
+#[derive(Clone, Copy)]
+struct Argument {
+    value: ValueId,
+    /// Whether it is written itself (it is passed `inout` or `out`).
+    writes: bool,
+    /// How many bytes it is taken to point at, where the callee says.
+    size: Option<i64>,
+}
+
+impl Argument {
+    fn written(value: ValueId) -> Self {
+        Argument { value, writes: true, size: None }
+    }
+}
+
 /// Where a value was written: the order the holders of a loan are looked at in.
 pub(in crate::parser::passes) fn module_value_order(
     module: &Module,
@@ -195,13 +211,12 @@ impl Env<'_, '_> {
                             let shared = context_operand
                                 .and_then(|k| operands.get(k))
                                 .map(|&v| place_with(self.loans, c.module, c.ctx, v).0);
-                            if !declared && self.reaches_alike(
-                                operands[first],
-                                exclusive.iter().any(|(k, _)| *k == first),
-                                operands[i],
-                                exclusive.iter().any(|(k, _)| *k == i),
-                                shared,
-                            ) {
+                            let argument = |k: usize| Argument {
+                                value: operands[k],
+                                writes: exclusive.iter().any(|(e, _)| *e == k),
+                                size: c.call_param_dereferenceable(op, k),
+                            };
+                            if !declared && self.reaches_alike(argument(first), argument(i), shared) {
                                 let mut r = report(
                                     rep::Kind::AliasInCall {
                                         value: operands[i],
@@ -424,7 +439,7 @@ impl Env<'_, '_> {
                     for first in 0..i {
                         if (changes(i) || changes(first))
                             && (places_overlap(module, c.ctx, operands[first], operands[i])
-                                || self.reaches_alike(operands[first], true, operands[i], true, None))
+                                || self.reaches_alike(Argument::written(operands[first]), Argument::written(operands[i]), None))
                         {
                             let mut r = report(
                                 rep::Kind::AliasInAggregate {
@@ -1596,12 +1611,28 @@ impl Env<'_, '_> {
         found
     }
 
+    /// What `argument` reaches, its own memory first: the bytes of it alone, where it is an address at a known offset
+    /// into a place and the parameter says how many bytes it points at. Two fields of a struct passed by address are
+    /// then apart, as two views of them are.
+    fn reach_of(&self, argument: Argument) -> Vec<(ValueId, Path)> {
+        let c = self.checks;
+        let mut found = self.reach(argument.value);
+        if let Some(size) = argument.size
+            && found[0].1.is_empty()
+            && let Some((base, offset)) = static_gep_offset(c.module, c.ctx, argument.value)
+            && base == found[0].0
+        {
+            found[0].1.push(byte_window_segment(offset, size));
+        }
+        found
+    }
+
     /// Whether two values can reach the same memory and one of them may write it: two that only read one memory are two
-    /// readers of it. `a_writes` says the first argument itself is written (it is passed `inout` or `out`); what a value
-    /// only holds is written through an exclusive loan alone. `context` is where the context is: two values that each
-    /// hold a loan of it (each was made with its allocator) don't reach each other through that.
-    pub(super) fn reaches_alike(&self, a: ValueId, a_writes: bool, b: ValueId, b_writes: bool, context: Option<ValueId>) -> bool {
-        let (ra, rb) = (self.reach(a), self.reach(b));
+    /// readers of it. What a value only holds is written through an exclusive loan alone. `context` is where the context
+    /// is: two values that each hold a loan of it (each was made with its allocator) don't reach each other through that.
+    fn reaches_alike(&self, a: Argument, b: Argument, context: Option<ValueId>) -> bool {
+        let (ra, rb) = (self.reach_of(a), self.reach_of(b));
+        let (a, a_writes, b, b_writes) = (a.value, a.writes, b.value, b.writes);
         let writes = |v: ValueId, itself: bool, at: usize| match at {
             0 => itself,
             _ => self.loans.get(&v).and_then(|l| l.get(at - 1)).is_some_and(|(_, l)| l.exclusive),

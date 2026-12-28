@@ -1198,6 +1198,8 @@ pub(crate) fn summarize(module: &Module, ctx: &Context, threads: &Threads<'_>) -
             .iter()
             .filter_map(|t| naming.summaries.get(t))
             .flat_map(|s| &s.returns)
+            // (the argument itself, not a copy of what is read through it)
+            .filter(|(_, what)| !what.path.contains(&Step::Deref))
             .filter_map(|(_, what)| match what.root {
                 Root::Param(from) => Some(naming.operand(op, call.skip, from)),
                 _ => None,
@@ -1290,6 +1292,9 @@ pub(crate) fn summarize(module: &Module, ctx: &Context, threads: &Threads<'_>) -
         let mut pairs: Vec<(usize, usize, bool)> = summary
             .writes
             .iter()
+            // (where no view is put, what counts is the value handed over being put there, as a closure is: a copy of what is
+            // read through it, such as the bytes of a string written to a buffer, keeps nothing of it)
+            .filter(|(_, _, what, view)| *view || !what.path.contains(&Step::Deref))
             .filter_map(|(to, _, what, view)| match (&to.root, &what.root) {
                 (&Root::Param(into), &Root::Param(from)) if into != from => Some((into, from, *view)),
                 _ => None,

@@ -194,7 +194,7 @@ pub(super) fn gep_step_bytes(module: &Module, ctx: &Context, op: OpId) -> Option
         return None;
     }
     let m = Matchers::new(module, ctx);
-    let AttrValue::List(indices, _) = m.attr(op, "rawConstantIndices")? else {
+    let (AttrValue::List(indices, _) | AttrValue::DenseArray { values: indices, .. }) = m.attr(op, "rawConstantIndices")? else {
         return None;
     };
     if indices.len() != 1 {
