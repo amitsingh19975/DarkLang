@@ -21,6 +21,8 @@
 mod corpus;
 #[cfg(test)]
 mod fuzz;
+#[cfg(test)]
+mod programs;
 mod facts;
 mod memory;
 mod smtlib;

@@ -15,7 +15,7 @@
 //! With `trap`, nothing is deleted: a check that would have been says so if it ever fails, which would be a bug in this pass.
 
 #[cfg(test)]
-mod fuzz;
+pub(crate) mod fuzz;
 mod terms;
 
 use ahash::{AHashMap, AHashSet};

@@ -57,6 +57,8 @@ mod ops;
 #[cfg(test)]
 pub(crate) mod oracle;
 #[cfg(test)]
+pub(crate) mod programs;
+#[cfg(test)]
 mod ownership_fuzz;
 #[cfg(test)]
 mod parallel;
