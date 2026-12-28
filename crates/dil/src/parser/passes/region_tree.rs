@@ -36,6 +36,7 @@ use crate::parser::{
     passes::{forward_context::Objects, place_infer, place_tree, threads::Threads},
     report as rep,
     rewrite::Matchers,
+    verify::declared_returns,
 };
 
 /// The handles of a `Context` a thread is given: each one's name and byte offset (`allocator` is first, a `Dyn` is two pointers).
@@ -290,12 +291,20 @@ impl<'t, 'a> Tree<'t, 'a> {
         self.threads.named(call, "callee")
     }
 
-    /// Whether the signature of `target` is that of the indirect call `call` (whose first operand is the function called).
+    /// Whether the signature of `target`, parameters and results, is that of the indirect call `call` (whose first operand is the
+    /// function called).
     fn same_signature(&self, call: OpId, target: OpId) -> bool {
         let Some(f) = self.funcs.get(&target) else { return false };
-        let operands = &self.module.op(call).operands;
-        operands.len() == f.params.len() + 1
-            && operands.iter().skip(1).zip(&f.params).all(|(u, &p)| self.module.value(u.value).ty.base() == self.module.value(p).ty.base())
+        let data = self.module.op(call);
+        let of = |v: ValueId| self.module.value(v).ty.base();
+        let params = data.operands.len() == f.params.len() + 1 && data.operands.iter().skip(1).zip(&f.params).all(|(u, &p)| of(u.value) == of(p));
+        // (a function that does not say what it returns is taken to return what is asked)
+        let results = || {
+            self.module.op(target).regions.first().and_then(|&r| declared_returns(self.module, self.ctx, r)).is_none_or(|returns| {
+                returns.len() == data.results.len() && returns.iter().zip(&data.results).all(|(t, &(r, _))| t.base() == of(r))
+            })
+        };
+        params && results()
     }
 
     /// The functions the call `op` can reach, and where their parameters start among its operands.
@@ -1305,6 +1314,42 @@ func.func @lib(%ctx: !llvm.ptr) attributes {context_param} {
             "region-summary",
         );
         assert!(text.contains("context_requires = \"Req\"") && text.contains("context_searches = \"Req\""), "{text}");
+    }
+
+    /// A call through a pointer reaches what has its signature, results and all: what a thread's cleanup calls to drop a value is
+    /// not a function that returns a number, so what that one searches for is not searched for by the thread.
+    #[test]
+    fn a_call_through_a_pointer_reaches_no_function_that_returns_something_else() {
+        let (_, text) = after(
+            "llvm.mlir.global private constant @Req(0 : i64) : i64
+func.func private @note(!llvm.ptr) attributes {semantics = \"user_search\"}
+func.func private @bound(!llvm.ptr) attributes {semantics = \"user_bound\"}
+func.func private @finds(%p: !llvm.ptr, %ctx: !llvm.ptr) -> i32 attributes {context_param} {
+  %t = llvm.mlir.addressof @Req : !llvm.ptr
+  func.call @note(%t) : (!llvm.ptr) -> ()
+  func.call @bound(%t) : (!llvm.ptr) -> ()
+  %z = arith.constant 0 : i32
+  func.return %z : i32
+}
+func.func private @takes() {
+  %f = func.constant @finds : (!llvm.ptr, !llvm.ptr) -> (i32)
+  func.return
+}
+func.func @drops(%fn: !llvm.ptr, %p: !llvm.ptr, %ctx: !llvm.ptr) attributes {context_param} {
+  %f = builtin.unrealized_conversion_cast %fn : !llvm.ptr to (!llvm.ptr, !llvm.ptr) -> ()
+  func.call_indirect %f(%p, %ctx) : (!llvm.ptr, !llvm.ptr) -> ()
+  func.return
+}
+func.func @counts(%fn: !llvm.ptr, %p: !llvm.ptr, %ctx: !llvm.ptr) attributes {context_param} {
+  %f = builtin.unrealized_conversion_cast %fn : !llvm.ptr to (!llvm.ptr, !llvm.ptr) -> (i32)
+  %n = func.call_indirect %f(%p, %ctx) : (!llvm.ptr, !llvm.ptr) -> (i32)
+  func.return
+}",
+            "region-summary",
+        );
+        let header = |name: &str| text.lines().find(|l| l.starts_with("func.func") && l.contains(name)).expect("printed").to_owned();
+        assert!(!header("@drops").contains("context_searches"), "{text}");
+        assert!(header("@counts").contains("context_searches = \"Req\""), "{text}");
     }
 
     #[test]
