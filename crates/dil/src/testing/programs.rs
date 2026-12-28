@@ -787,6 +787,12 @@ impl Function {
             f.values.push((i.clone(), 32));
             f.compared.push(Compared { width: 32, left: i.clone(), right: end.clone() });
             f.compared.push(Compared { width: 32, left: i.clone(), right: start.clone() });
+            // what a pass may work out about a counter from where it started, true or not
+            if rng.one_in(2) {
+                let against = Compared { width: 32, left: i.clone(), right: start.clone() };
+                let holds = f.compare(rng.pick(&["sle", "sge", "ule", "uge"]), &against);
+                f.check(&holds);
+            }
             f.statements(rng, depth + 1, helper);
             let held = f.name("m");
             f.line(&format!("{held} = memref.load {slot}[] : memref<i32>"));
