@@ -560,21 +560,15 @@ fn remove_unreachable(ed: &mut Editor<'_>, region: RegionId) -> bool {
             break;
         }
     }
-    let mut did = false;
-    for b in dead {
-        let empty = !ed.module().block(b).head.is_valid();
-        let args_free = ed
-            .module()
-            .block(b)
-            .args
-            .iter()
-            .all(|a| !ed.uses().has_uses(*a));
-        if empty && args_free {
-            ed.erase_block(b);
-            did = true;
-        }
-    }
-    did
+    let gone: Vec<BlockId> = dead
+        .into_iter()
+        .filter(|&b| {
+            let block = ed.module().block(b);
+            !block.head.is_valid() && block.args.iter().all(|a| !ed.uses().has_uses(*a))
+        })
+        .collect();
+    ed.erase_blocks(&gone);
+    !gone.is_empty()
 }
 
 /// A block of one `cf.br` and no arguments is skipped by what branches to it.
@@ -617,7 +611,8 @@ fn merge_chains(ed: &mut Editor<'_>, region: RegionId) -> bool {
     let blocks: Vec<BlockId> = ed.module().region(region).blocks.to_vec();
     // the edges name branch ops, which stay the same when they move to another block: one map serves every merge
     let into = predecessors(ed.module(), region);
-    let mut did = false;
+    // the blocks merged away: empty, and erased together at the end
+    let mut gone = Vec::new();
     for &b in blocks.iter().skip(1) {
         let Some([(branch, 0)]) = into.get(&b).map(Vec::as_slice) else {
             continue;
@@ -641,10 +636,10 @@ fn merge_chains(ed: &mut Editor<'_>, region: RegionId) -> bool {
             ed.move_before(op, branch);
         }
         ed.erase_op(branch);
-        ed.erase_block(b);
-        did = true;
+        gone.push(b);
     }
-    did
+    ed.erase_blocks(&gone);
+    !gone.is_empty()
 }
 
 #[cfg(test)]

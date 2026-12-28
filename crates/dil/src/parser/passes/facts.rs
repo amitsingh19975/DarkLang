@@ -28,7 +28,7 @@ use crate::parser::{
     },
     pass::{Effect, Pass, PassCx, PassResult},
     passes::{
-        mem_opt::{Alias, Root, roots_of},
+        mem_opt::{Alias, Root, allocations, roots_of},
         ownership::{callees, function_hints, parameter_modes},
         purity::pure_functions,
     },
@@ -210,7 +210,7 @@ impl Pass for ExportFactsPass {
             let Some(&region) = ed.module().op(f).regions.first() else {
                 continue;
             };
-            let roots = roots_of(&ed, ctx, f, region, &modes);
+            let roots = roots_of(&ed, ctx, f, region, &modes, &allocations(ed.module(), f));
             let loads: Vec<OpId> = ops_under(ed.module(), f)
                 .into_iter()
                 .filter(|&o| ed.module().get_string(ed.module().op(o).name) == "memref.load")

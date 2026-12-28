@@ -2,12 +2,86 @@
 //! `smt`. Literals are DIMACS style: variable `v >= 1` is `v`, its negation `-v`. A budget of conflicts and of clauses looked at makes the answer `None`
 //! (unknown) instead of running on: counts, never time, so that every machine answers the same.
 
-use std::collections::BinaryHeap;
-
 const NONE: u32 = u32::MAX;
 
 /// The clauses a search may look at before it gives up.
 const WORK: u64 = 100_000_000;
+
+/// The variables waiting to be decided, the most active first (and of equals the later): a binary heap that knows where each one is,
+/// so a variable is in it once, and moves up in it as it becomes more active.
+#[derive(Default)]
+struct Order {
+    heap: Vec<u32>,
+    /// For each variable, its place in `heap` and one more; 0 while it is not in it.
+    at: Vec<u32>,
+}
+
+impl Order {
+    /// Whether `a` is decided before `b`.
+    fn before(act: &[f64], a: u32, b: u32) -> bool {
+        (act[a as usize], a) > (act[b as usize], b)
+    }
+
+    fn put(&mut self, i: usize, v: u32) {
+        self.heap[i] = v;
+        self.at[v as usize] = i as u32 + 1;
+    }
+
+    fn up(&mut self, act: &[f64], mut i: usize) {
+        let v = self.heap[i];
+        while i > 0 && Self::before(act, v, self.heap[(i - 1) / 2]) {
+            self.put(i, self.heap[(i - 1) / 2]);
+            i = (i - 1) / 2;
+        }
+        self.put(i, v);
+    }
+
+    /// `v` waits to be decided (again), or has become more active while waiting.
+    fn insert(&mut self, act: &[f64], v: u32) {
+        if self.at.len() <= v as usize {
+            self.at.resize(v as usize + 1, 0);
+        }
+        if self.at[v as usize] == 0 {
+            self.heap.push(v);
+            self.at[v as usize] = self.heap.len() as u32;
+        }
+        self.up(act, self.at[v as usize] as usize - 1);
+    }
+
+    /// `v` has become more active: nothing to do where it is not waiting.
+    fn raise(&mut self, act: &[f64], v: u32) {
+        if let Some(&at) = self.at.get(v as usize)
+            && at != 0
+        {
+            self.up(act, at as usize - 1);
+        }
+    }
+
+    fn pop(&mut self, act: &[f64]) -> Option<u32> {
+        let first = *self.heap.first()?;
+        self.at[first as usize] = 0;
+        let last = self.heap.pop()?;
+        if !self.heap.is_empty() {
+            let mut i = 0;
+            loop {
+                let mut child = 2 * i + 1;
+                if child >= self.heap.len() {
+                    break;
+                }
+                if child + 1 < self.heap.len() && Self::before(act, self.heap[child + 1], self.heap[child]) {
+                    child += 1;
+                }
+                if !Self::before(act, self.heap[child], last) {
+                    break;
+                }
+                self.put(i, self.heap[child]);
+                i = child;
+            }
+            self.put(i, last);
+        }
+        Some(first)
+    }
+}
 
 pub struct Sat {
     vars: usize,
@@ -32,17 +106,12 @@ pub struct Sat {
     inc: f64,
     phase: Vec<bool>,
     seen: Vec<bool>,
-    heap: BinaryHeap<(u64, u32)>,
+    order: Order,
     ok: bool,
 }
 
 fn idx(l: i32) -> usize {
     if l > 0 { 2 * l as usize } else { 2 * (-l) as usize + 1 }
-}
-
-fn key(a: f64) -> u64 {
-    // activities are non-negative: their bits order like the numbers
-    a.to_bits()
 }
 
 impl Default for Sat {
@@ -73,7 +142,7 @@ impl Sat {
             inc: 1.0,
             phase: vec![false],
             seen: vec![false],
-            heap: BinaryHeap::new(),
+            order: Order::default(),
             ok: true,
         };
         // variable 1 is the constant true
@@ -92,7 +161,7 @@ impl Sat {
         self.act.push(0.0);
         self.phase.push(false);
         self.seen.push(false);
-        self.heap.push((0, self.vars as u32));
+        self.order.insert(&self.act, self.vars as u32);
         self.vars as i32
     }
 
@@ -223,7 +292,7 @@ impl Sat {
             }
             self.inc *= 1e-100;
         }
-        self.heap.push((key(self.act[v]), v as u32));
+        self.order.raise(&self.act, v as u32);
     }
 
     fn analyze(&mut self, mut confl: u32) -> (Vec<i32>, u32) {
@@ -341,7 +410,7 @@ impl Sat {
             self.phase[v] = l > 0;
             self.assign[v] = 0;
             self.reason[v] = NONE;
-            self.heap.push((key(self.act[v]), v as u32));
+            self.order.insert(&self.act, v as u32);
         }
         self.trail.truncate(start);
         self.lim.truncate(to as usize);
@@ -349,7 +418,7 @@ impl Sat {
     }
 
     fn decide(&mut self) -> Option<i32> {
-        while let Some((_, v)) = self.heap.pop() {
+        while let Some(v) = self.order.pop(&self.act) {
             if self.assign[v as usize] == 0 {
                 let v = v as i32;
                 return Some(if self.phase[v as usize] { v } else { -v });
@@ -384,10 +453,6 @@ impl Sat {
         self.work = 0;
         let answer = self.search(assumed, budget);
         self.backtrack(0);
-        // (every variable let go of was put back, and most searches end before taking them all out)
-        if self.heap.len() > 2 * self.vars + 64 {
-            self.heap = (1..=self.vars).filter(|&v| self.assign[v] == 0).map(|v| (key(self.act[v]), v as u32)).collect();
-        }
         answer
     }
 
@@ -461,6 +526,12 @@ impl Sat {
                         }
                         continue;
                     }
+                    // over the work a search may do, an answer about what was assumed can only be "unknown": the next clash gives
+                    // up, so what is left to decide is not worth deciding
+                    if !assumed.is_empty() && self.work > self.limit {
+                        self.backtrack(0);
+                        return None;
+                    }
                     match self.decide() {
                         None => return Some(true),
                         Some(l) => {
@@ -477,6 +548,21 @@ impl Sat {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_order_holds_a_variable_once_and_gives_the_most_active_first() {
+        let mut act = vec![0.0; 9];
+        let mut order = Order::default();
+        for v in (1..=8).chain(1..=8) {
+            order.insert(&act, v);
+        }
+        act[3] = 2.0;
+        order.raise(&act, 3);
+        act[5] = 1.0;
+        order.raise(&act, 5);
+        let taken: Vec<u32> = std::iter::from_fn(|| order.pop(&act)).collect();
+        assert_eq!(taken, [3, 5, 8, 7, 6, 4, 2, 1]);
+    }
 
     #[test]
     fn pigeonhole_three_into_two_is_unsat() {
@@ -519,6 +605,18 @@ mod tests {
         assert_eq!(s.solve_assuming(&[a, -c], 100), Some(false));
         assert_eq!(s.solve_assuming(&[-c], 100), Some(true));
         assert_eq!(s.solve(100), Some(true));
+    }
+
+    #[test]
+    fn a_search_with_assumptions_stops_once_over_its_work() {
+        let mut s = Sat::new();
+        let (a, b) = (s.new_var(), s.new_var());
+        s.add_clause(&[-a, b]);
+        s.limit = 0;
+        // (there are values, and finding that out is more than the work allowed)
+        assert_eq!(s.solve_assuming(&[a], 100), None);
+        // what the assumptions alone rule out is still found
+        assert_eq!(s.solve_assuming(&[a, -b], 100), Some(false));
     }
 
     /// `holes + 1` pigeons do not fit in `holes` holes: a search long enough that learnt clauses are dropped on the way.

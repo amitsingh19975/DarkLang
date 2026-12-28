@@ -80,6 +80,14 @@ pub enum Place {
     End(BlockId),
 }
 
+/// The block labels of a region, so that a fresh one does not cost a look at every block.
+struct Labels {
+    /// Every label a block of the region has had since this was made (an erased block's stays: it is only skipped).
+    used: ahash::AHashSet<IdentifierId>,
+    /// The number the next `bb<n>` to try has.
+    next: usize,
+}
+
 /// Wraps module so we can keep track of changes.
 pub struct Editor<'m> {
     module: &'m mut Module,
@@ -99,6 +107,8 @@ pub struct Editor<'m> {
             OpFlags,
         ),
     >,
+    /// Per region, found when a label is first asked of it. Every block that joins a region after that does so through this editor.
+    labels: ahash::AHashMap<RegionId, Labels>,
 }
 
 impl<'m> Editor<'m> {
@@ -113,6 +123,7 @@ impl<'m> Editor<'m> {
             log,
             uses,
             made: Default::default(),
+            labels: Default::default(),
             loc: crate::parser::ir::loc::LocId::INVALID,
         }
     }
@@ -814,8 +825,9 @@ impl<'m> Editor<'m> {
             "split_block: only SSA CFG and callable regions can be split"
         );
 
+        let label = self.fresh_label(region);
         let new = self.module.add_block(Block {
-            label: self.fresh_label(region),
+            label,
             label_span: TokenSpanIndex::INVALID,
             args: Default::default(),
             head: OpId::INVALID,
@@ -915,8 +927,9 @@ impl<'m> Editor<'m> {
         after: Option<BlockId>,
         arg_types: &[crate::parser::ir::ids::TypeId],
     ) -> BlockId {
+        let label = self.fresh_label(region);
         let block = self.module.add_block(Block {
-            label: self.fresh_label(region),
+            label,
             label_span: TokenSpanIndex::INVALID,
             args: Default::default(),
             head: OpId::INVALID,
@@ -958,6 +971,8 @@ impl<'m> Editor<'m> {
     /// the use index stays valid. Returns the first block moved. Logs `STRUCTURE | CFG`.
     pub fn inline_region_after(&mut self, from: RegionId, after: BlockId) -> Option<BlockId> {
         let to = self.module.block(after).parent;
+        // (before the blocks move in: theirs are what may clash with these)
+        self.labels(to);
         let moved = std::mem::take(&mut self.module.region_mut(from).blocks);
         for &block in &moved {
             self.module.block_mut(block).parent = to;
@@ -972,14 +987,7 @@ impl<'m> Editor<'m> {
         // two regions may both have a `bb1`: the text must stay unambiguous
         for &block in &moved {
             let label = self.module.block(block).label;
-            let clash = label.is_valid()
-                && self
-                    .module
-                    .region(to)
-                    .blocks
-                    .iter()
-                    .any(|&b| b != block && self.module.block(b).label == label);
-            if clash {
+            if label.is_valid() && !self.labels(to).used.insert(label) {
                 let fresh = self.fresh_label(to);
                 self.module.block_mut(block).label = fresh;
             }
@@ -1093,45 +1101,53 @@ impl<'m> Editor<'m> {
         });
     }
 
-    /// Erases `block`, which holds no op any more and which no branch names, and forgets its
-    /// arguments (nothing may use them). Logs `STRUCTURE | CFG | SSA`.
-    pub fn erase_block(&mut self, block: BlockId) {
-        debug_assert!(
-            !self.module.block(block).head.is_valid(),
-            "erase_block: the block still holds ops"
-        );
-        debug_assert!(
-            self.module
-                .block(block)
-                .args
-                .iter()
-                .all(|a| !self.uses.has_uses(*a)),
-            "erase_block: an argument is still used"
-        );
-        let scope = self.block_scope(block);
-        self.module.remove_block(block);
-        self.log.push(MutationEvent {
-            changes: ChangeSet::STRUCTURE | ChangeSet::CFG | ChangeSet::SSA,
-            op: scope,
-        });
+    /// Erases `blocks`, which hold no op any more and which no branch names, and forgets their arguments (nothing may use them).
+    /// Logs `STRUCTURE | CFG | SSA`. All that go are handed in together: a region's list is gone through once for them.
+    pub fn erase_blocks(&mut self, blocks: &[BlockId]) {
+        for &block in blocks {
+            debug_assert!(
+                !self.module.block(block).head.is_valid(),
+                "erase_blocks: a block still holds ops"
+            );
+            debug_assert!(
+                self.module
+                    .block(block)
+                    .args
+                    .iter()
+                    .all(|a| !self.uses.has_uses(*a)),
+                "erase_blocks: an argument is still used"
+            );
+            let scope = self.block_scope(block);
+            self.log.push(MutationEvent {
+                changes: ChangeSet::STRUCTURE | ChangeSet::CFG | ChangeSet::SSA,
+                op: scope,
+            });
+        }
+        self.module.remove_blocks(blocks);
     }
 
-    /// A block label not used in `region` (`bb<n>`).
-    fn fresh_label(&self, region: RegionId) -> IdentifierId {
-        let used: Vec<IdentifierId> = self
-            .module
-            .region(region)
-            .blocks
-            .iter()
-            .map(|&b| self.module.block(b).label)
-            .collect();
-        let mut n = used.len();
+    /// The labels of `region`.
+    fn labels(&mut self, region: RegionId) -> &mut Labels {
+        let module = &*self.module;
+        self.labels.entry(region).or_insert_with(|| {
+            let blocks = &module.region(region).blocks;
+            Labels {
+                used: blocks.iter().map(|&b| module.block(b).label).collect(),
+                next: blocks.len(),
+            }
+        })
+    }
+
+    /// A block label not used in `region` (`bb<n>`), taken for the block that is to have it.
+    fn fresh_label(&mut self, region: RegionId) -> IdentifierId {
+        self.labels(region);
+        let labels = self.labels.get_mut(&region).expect("just made");
         loop {
-            let label = self.module.intern_ident(&format!("bb{n}"));
-            if !used.contains(&label) {
+            let label = self.module.intern_ident(&format!("bb{}", labels.next));
+            labels.next += 1;
+            if labels.used.insert(label) {
                 return label;
             }
-            n += 1;
         }
     }
 
@@ -1175,6 +1191,46 @@ impl<'m> Editor<'m> {
 mod tests {
     use super::*;
     use crate::builder::prelude::*;
+
+    /// Each editor call that puts a block into a region gives it a label no other block there has, whether the label is one it made or
+    /// one that came with a block moved in.
+    #[test]
+    fn a_region_never_has_a_block_label_twice() {
+        let mut b = Builder::new();
+        b.func("f").define(|b, _| b.ret(&[]));
+        b.func("g").define(|b, _| b.ret(&[]));
+        let mut built = b.finish().expect("builds");
+        let bodies: Vec<RegionId> = built
+            .module
+            .block_ops(built.module.module_block())
+            .map(|f| built.module.op(f).regions[0])
+            .collect();
+        let (f, g) = (bodies[0], bodies[1]);
+        let mut log = MutationLog::default();
+        let mut uses = UseIndex::build(&built.module, built.module.root);
+        let mut ed = Editor::new(&mut built.module, &mut log, &mut uses);
+        // `g` ends up with higher numbers than `f` has come to
+        for _ in 0..5 {
+            ed.create_block(g, None, &[]);
+        }
+        let entry = ed.module().region(f).blocks[0];
+        ed.create_block(f, Some(entry), &[]);
+        ed.inline_region_after(g, entry);
+        for _ in 0..8 {
+            ed.create_block(f, Some(entry), &[]);
+        }
+        let labels: Vec<IdentifierId> = ed
+            .module()
+            .region(f)
+            .blocks
+            .iter()
+            .map(|&b| ed.module().block(b).label)
+            .filter(|l| l.is_valid())
+            .collect();
+        let different: ahash::AHashSet<IdentifierId> = labels.iter().copied().collect();
+        assert_eq!(labels.len(), different.len(), "{labels:?}");
+        assert!(labels.len() >= 14, "{labels:?}");
+    }
 
     #[test]
     fn replace_all_uses_rewrites_operands_and_branch_arguments() {

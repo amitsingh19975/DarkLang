@@ -28,7 +28,7 @@ use crate::parser::{
     },
     pass::{Editor, Effect, Pass, PassCx, PassResult, Place},
     passes::{
-        mem_opt::{Alias, Key, escapes, key_of, roots_of},
+        mem_opt::{Alias, Key, allocations, escapes, key_of, roots_of},
         ownership::parameter_modes,
         purity::{callee_name, points_at_memory, pure_functions},
     },
@@ -111,9 +111,11 @@ impl Pass for LicmPass {
         };
         let mut ed = cx.edit()?;
         let mut moved = 0u64;
+        // each function's allocations, listed at its first loop: nothing here makes one
+        let mut allocated: AHashMap<OpId, Vec<OpId>> = AHashMap::new();
         for l in loops {
             if ed.module().ops.contains(l) {
-                moved += hoist(&mut ed, ctx, l, &modes, &pure, self.hoist_dyn_calls);
+                moved += hoist(&mut ed, ctx, l, &modes, &pure, &mut allocated, self.hoist_dyn_calls);
             }
         }
         cx.stat("hoisted", moved);
@@ -384,11 +386,12 @@ fn hoist(
     l: OpId,
     modes: &AHashMap<IdentifierId, Vec<Option<&'static str>>>,
     pure: &ahash::AHashSet<IdentifierId>,
+    allocated: &mut AHashMap<OpId, Vec<OpId>>,
     hoist_dyn_calls: bool,
 ) -> u64 {
     let is_while = ed.module().get_string(ed.module().op(l).name) == "scf.while";
     if is_while {
-        return hoist_while(ed, ctx, l, modes, pure, hoist_dyn_calls);
+        return hoist_while(ed, ctx, l, modes, pure, allocated, hoist_dyn_calls);
     }
     let Some(&region) = ed.module().op(l).regions.first() else {
         return 0;
@@ -408,7 +411,8 @@ fn hoist(
     };
     let mut moved = flatten_single_block_exec_regions(ed, body);
     moved += forward_local_array_loads(ed, ctx, body);
-    let roots = roots_of(ed, ctx, func, fregion, modes);
+    let listed = allocated.entry(func).or_insert_with(|| allocations(ed.module(), func));
+    let roots = roots_of(ed, ctx, func, fregion, modes, listed);
     loop {
         let mut again = false;
         let ops: Vec<OpId> = ed.module().block_ops(body).collect();
@@ -446,6 +450,7 @@ fn hoist_while(
     l: OpId,
     modes: &AHashMap<IdentifierId, Vec<Option<&'static str>>>,
     pure: &ahash::AHashSet<IdentifierId>,
+    allocated: &mut AHashMap<OpId, Vec<OpId>>,
     hoist_dyn_calls: bool,
 ) -> u64 {
     let regions: Vec<_> = ed.module().op(l).regions.to_vec();
@@ -458,7 +463,8 @@ fn hoist_while(
     let Some(&fregion) = ed.module().op(func).regions.first() else {
         return 0;
     };
-    let roots = roots_of(ed, ctx, func, fregion, modes);
+    let listed = allocated.entry(func).or_insert_with(|| allocations(ed.module(), func));
+    let roots = roots_of(ed, ctx, func, fregion, modes, listed);
     let mut moved = 0u64;
     for (ri, reg) in regions.into_iter().enumerate() {
         if ed.module().region(reg).blocks.len() != 1 {

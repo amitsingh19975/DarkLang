@@ -160,7 +160,7 @@ pub(super) fn forward(ed: &mut Editor<'_>, ctx: &Context, facts: &Facts) -> (u64
         ) {
             continue;
         }
-        let roots = roots_of(ed, ctx, f, region, &facts.modes);
+        let roots = roots_of(ed, ctx, f, region, &facts.modes, &allocations(ed.module(), f));
         forwarded += recognize_copy_loops(ed, ctx, f, &roots);
         let (fw, de) = function(ed, ctx, &dom, region, &roots, &facts.pure);
         forwarded += fw;
@@ -968,6 +968,15 @@ fn function(
     (forwarded, dead)
 }
 
+/// The ops of `func` that allocate: what [`roots_of`] takes, apart from it so that a pass that asks again and again in one
+/// function, and makes no allocation in between, goes through the function once.
+pub(super) fn allocations(module: &Module, func: OpId) -> Vec<OpId> {
+    ops_under(module, func)
+        .into_iter()
+        .filter(|&op| matches!(module.get_string(module.op(op).name), "memref.alloc" | "memref.alloca" | "llvm.alloca"))
+        .collect()
+}
+
 /// What each memref the function can name is, for the memrefs that start somewhere: the parameters
 /// and the allocations.
 pub(super) fn roots_of(
@@ -976,6 +985,7 @@ pub(super) fn roots_of(
     func: OpId,
     region: RegionId,
     modes: &AHashMap<IdentifierId, Vec<Option<&'static str>>>,
+    allocations: &[OpId],
 ) -> AHashMap<ValueId, Root> {
     let module = ed.module();
     let mut roots = AHashMap::new();
@@ -992,17 +1002,17 @@ pub(super) fn roots_of(
             );
         }
     }
-    for op in ops_under(module, func) {
-        let name = module.get_string(module.op(op).name);
-        if matches!(name, "memref.alloc" | "memref.alloca" | "llvm.alloca") {
-            if let Some(&(v, _)) = module.op(op).results.first() {
-                roots.insert(
-                    v,
-                    Root::Local {
-                        escapes: escapes(ed, ctx, v, modes),
-                    },
-                );
-            }
+    for &op in allocations {
+        // (one the pass has erased since it was listed)
+        if module.ops.contains(op)
+            && let Some(&(v, _)) = module.op(op).results.first()
+        {
+            roots.insert(
+                v,
+                Root::Local {
+                    escapes: escapes(ed, ctx, v, modes),
+                },
+            );
         }
     }
     roots

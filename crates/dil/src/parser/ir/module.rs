@@ -303,6 +303,29 @@ impl Module {
         self.ops.remove(op)
     }
 
+    /// Removes `blocks` and everything in them. Each region's list is gone through once, however many of its blocks go.
+    pub fn remove_blocks(&mut self, blocks: &[BlockId]) {
+        let removed: ahash::AHashSet<BlockId> = blocks.iter().copied().collect();
+        let mut regions: ahash::AHashSet<RegionId> = ahash::AHashSet::new();
+        for &block in blocks {
+            if let Some(data) = self.blocks.get(block) {
+                regions.insert(data.parent);
+            }
+        }
+        for region in regions {
+            if let Some(region) = self.regions.get_mut(region) {
+                region.blocks.retain(|b| !removed.contains(b));
+            }
+        }
+        // (no list names them now, so removing one at a time costs nothing more)
+        for &block in blocks {
+            if let Some(data) = self.blocks.get_mut(block) {
+                data.parent = RegionId::INVALID;
+                self.remove_block(block);
+            }
+        }
+    }
+
     /// Removes a block and the complete operation tree contained in it.
     pub fn remove_block(&mut self, block: BlockId) -> Option<Block> {
         let parent = self.blocks.get(block)?.parent;
