@@ -83,25 +83,30 @@ impl Name {
     }
 
     fn then(&self, step: Step) -> Self {
+        let mut out = self.clone();
+        out.push(step);
+        out
+    }
+
+    /// Goes one step further into what is named.
+    fn push(&mut self, step: Step) {
         // a handle of a context is the context's: its name is already the handle
         // a handle is the end of a path: what is inside what it names is taken to be it
         if matches!(self.path.last(), Some(Step::Handle | Step::Block)) {
-            return self.clone();
+            return;
         }
         if self.root == Root::Unknown || (step == Step::Handle && (matches!(self.root, Root::Context(_)) && self.path.is_empty())) {
-            return self.clone();
+            return;
         }
-        let mut out = self.clone();
-        match (out.path.last_mut(), step) {
+        match (self.path.last_mut(), step) {
             (_, Step::Field(0)) => {}
             (Some(Step::Field(at)), Step::Field(more)) => *at += more,
-            _ => out.path.push(step),
+            _ => self.path.push(step),
         }
-        let derefs = out.path.iter().filter(|&&s| s == Step::Deref).count();
-        if derefs > DEREFS || out.path.len() > STEPS || matches!(out.path.last(), Some(Step::Field(at)) if *at > 1 << 12) {
-            return Self::unknown();
+        let derefs = self.path.iter().filter(|&&s| s == Step::Deref).count();
+        if derefs > DEREFS || self.path.len() > STEPS || matches!(self.path.last(), Some(Step::Field(at)) if *at > 1 << 12) {
+            *self = Self::unknown();
         }
-        out
     }
 }
 
@@ -148,6 +153,15 @@ impl<T: Ord> Set<T> {
 
     fn iter(&self) -> std::slice::Iter<'_, T> {
         self.0.iter()
+    }
+
+    /// Changes every value in place, and puts them back in order.
+    fn change_all(&mut self, change: impl FnMut(&mut T)) {
+        self.0.iter_mut().for_each(change);
+        if self.0.len() > 1 {
+            self.0.sort_unstable();
+            self.0.dedup();
+        }
     }
 }
 
@@ -208,7 +222,13 @@ fn hold(into: &mut Held, from: impl IntoIterator<Item = (usize, Name)>) -> bool 
 
 /// What is held at offset 0: what the value, a pointer or a handle, is.
 fn is(held: &Held) -> Names {
-    held.iter().filter(|h| h.0 == 0).map(|h| h.1.clone()).collect()
+    held_at(held, 0)
+}
+
+/// What is held at the offset `at`. Held is in order of offset then name, so these stand together and in order already.
+fn held_at(held: &Held, at: usize) -> Names {
+    let from = held.0.partition_point(|h| h.0 < at);
+    Set(held.0[from..].iter().take_while(|h| h.0 == at).map(|h| h.1.clone()).collect())
 }
 
 /// What is held anywhere in it.
@@ -265,6 +285,9 @@ struct Function<'t, 'a> {
     /// What was put in each local slot, by the slot and the path into it.
     memory: Memory,
     writes: Writes,
+    /// What the calls in it take, end and divide, as of the last time it was looked at.
+    taken: Vec<(OpId, Vec<usize>)>,
+    ended: Vec<(OpId, Vec<(Name, OpId)>)>,
     /// Which value a context holds at an op: finding it goes through the whole function, and never changes.
     handles: std::cell::RefCell<AHashMap<(ValueId, usize, OpId), Option<ValueId>>>,
 }
@@ -350,8 +373,9 @@ impl Naming<'_, '_> {
             || (depth < 8 && self.fields(ty).is_some_and(|fields| fields.iter().any(|&(_, t)| self.is_view(t, depth + 1))))
     }
 
-    fn of(f: &Function<'_, '_>, v: ValueId) -> Held {
-        f.values.get(&v).cloned().unwrap_or_default()
+    fn of<'h>(f: &'h Function<'_, '_>, v: ValueId) -> &'h Held {
+        static NOTHING: Held = Set(Vec::new());
+        f.values.get(&v).unwrap_or(&NOTHING)
     }
 
     /// The value of type `ty` read through a pointer with these names.
@@ -403,7 +427,7 @@ impl Naming<'_, '_> {
             found
         });
         match held {
-            Some(v) => is(&Self::of(f, v)),
+            Some(v) => is(Self::of(f, v)),
             None => Names::from([Name::of(Root::Context(which))]),
         }
     }
@@ -430,9 +454,9 @@ impl Naming<'_, '_> {
                 match path.first() {
                     Some(&Step::Extract(at) | &Step::Field(at)) if !self.is_pointer_like(self.ty(u.value)) => {
                         path = &path[1..];
-                        held.iter().filter(|h| h.0 == at).map(|h| h.1.clone()).collect()
+                        held_at(held, at)
                     }
-                    _ => is(&held),
+                    _ => is(held),
                 }
             }
             Root::Context(which) => self.passed_context(f, op, which),
@@ -442,7 +466,11 @@ impl Naming<'_, '_> {
         };
         for &step in path {
             names = match step {
-                Step::Field(_) | Step::Extract(_) => names.iter().map(|n| n.then(step)).collect(),
+                // (`Block`: the callee read a pointer there)
+                Step::Field(_) | Step::Extract(_) | Step::Block => {
+                    names.change_all(|n| n.push(step));
+                    continue;
+                }
                 // (what was put there is the handle; an allocator that is its own handle is itself)
                 Step::Handle => {
                     let mut out = Names::new();
@@ -457,8 +485,6 @@ impl Naming<'_, '_> {
                     }
                     out
                 }
-                // (the callee read a pointer there)
-                Step::Block => names.iter().map(|n| n.then(step)).collect(),
                 Step::Deref => {
                     let mut out = Names::new();
                     for n in &names {
@@ -675,7 +701,7 @@ impl Naming<'_, '_> {
                 },
                 "llvm.intr.memcpy" | "llvm.intr.memmove" => {
                     let [to, from, ..] = d.operands.as_slice() else { continue };
-                    let (into, source) = (is(&Self::of(f, to.value)), is(&Self::of(f, from.value)));
+                    let (into, source) = (is(Self::of(f, to.value)), is(Self::of(f, from.value)));
                     let mut held = Held::new();
                     for name in &source {
                         match name.root {
@@ -755,7 +781,7 @@ impl Naming<'_, '_> {
                     // a block handed out is not the allocator, only of it
                     let dynamic = call.takes;
                     if let Some(receiver) = first.filter(|_| dynamic) {
-                        add(&mut blocks, &is(&Self::of(f, receiver)));
+                        add(&mut blocks, &is(Self::of(f, receiver)));
                     }
                     for &t in called.iter() {
                         let words = self.words.get(&t).copied().unwrap_or_default();
@@ -763,7 +789,7 @@ impl Naming<'_, '_> {
                         if words.takes {
                             let receiver = first.filter(|_| self.targets.first_is_pointer(t));
                             if let Some(receiver) = receiver.filter(|_| !dynamic) {
-                                add(&mut blocks, &is(&Self::of(f, receiver)));
+                                add(&mut blocks, &is(Self::of(f, receiver)));
                             }
                             continue;
                         }
@@ -796,7 +822,7 @@ impl Naming<'_, '_> {
                     }
                     if unseen {
                         for u in &d.operands {
-                            let into = is(&Self::of(f, u.value));
+                            let into = is(Self::of(f, u.value));
                             changed |= Self::put(f, &into, &Held::from([(0, Name::unknown())]), false);
                         }
                     }
@@ -804,7 +830,7 @@ impl Naming<'_, '_> {
                     if dynamic && d.results.is_empty() {
                         let after = usize::from(self.calls.get(&op).is_some_and(|c| c.context.is_some()));
                         if let Some(at) = d.operands.len().checked_sub(after + 1).filter(|&at| at > 1) {
-                            let into = is(&Self::of(f, d.operands[at].value));
+                            let into = is(Self::of(f, d.operands[at].value));
                             let block: Held = blocks.iter().map(|n| (0, n.then(Step::Block))).collect();
                             changed |= Self::put(f, &into, &block, false);
                         }
@@ -812,7 +838,7 @@ impl Naming<'_, '_> {
                     // what it writes where the result is wanted is its result too
                     for (i, u) in d.operands.iter().enumerate() {
                         if f.objects.is_result_slot(op, i) {
-                            let into = is(&Self::of(f, u.value));
+                            let into = is(Self::of(f, u.value));
                             changed |= Self::put(f, &into, &held, false);
                         }
                     }
@@ -864,7 +890,7 @@ impl Naming<'_, '_> {
         let mut on_receiver = |effect: u8| {
             let Some(v) = receiver.filter(|&v| context != Some(v)) else { return };
             operands.insert(0);
-            found.extend(is(&Self::of(f, v)).into_iter().map(|n| (n, effect, op)));
+            found.extend(is(Self::of(f, v)).into_iter().map(|n| (n, effect, op)));
         };
         if call.ends {
             on_receiver(END);
@@ -1057,7 +1083,7 @@ pub(crate) fn summarize(module: &Module, ctx: &Context, threads: &Threads<'_>) -
                 }
             }
             let objects = Objects::of(threads, module, op);
-            let mut f = Function { op, objects, params, values: AHashMap::new(), memory: BTreeMap::new(), writes: Writes::new(), handles: Default::default() };
+            let mut f = Function { op, objects, params, values: AHashMap::new(), memory: BTreeMap::new(), writes: Writes::new(), taken: Vec::new(), ended: Vec::new(), handles: Default::default() };
             for (i, &p) in f.params.iter().enumerate() {
                 if f.objects.incoming == Some(p) {
                     continue;
@@ -1130,24 +1156,37 @@ pub(crate) fn summarize(module: &Module, ctx: &Context, threads: &Threads<'_>) -
             let mut summary = naming.summaries.get(&f.op).cloned().unwrap_or_default();
             summary.writes = f.writes.clone();
             let slots = &f.params[f.params.len().saturating_sub(threads.result_slots(f.op))..];
+            let (mut taken, mut ended) = (Vec::new(), Vec::new());
             for &op in &f.objects.ops {
                 let d = module.op(op);
                 match (module.get_string(d.name), d.operands.as_slice()) {
                     ("func.return", values) => {
                         for u in values {
-                            hold(&mut summary.returns, Naming::of(f, u.value));
+                            hold(&mut summary.returns, Naming::of(f, u.value).iter().cloned());
                         }
                     }
                     ("llvm.store", [value, slot]) if slots.contains(&slot.value) => {
-                        _ = hold(&mut summary.returns, Naming::of(f, value.value))
+                        _ = hold(&mut summary.returns, Naming::of(f, value.value).iter().cloned())
                     }
                     _ => {}
                 }
-                for (name, effect, site) in naming.effects(f, op).0 {
+                let (effects, operands) = naming.effects(f, op);
+                if !operands.is_empty() {
+                    taken.push((op, operands));
+                }
+                let mut over = Vec::new();
+                for (name, effect, site) in effects {
+                    if effect & (END | DIVIDE) != 0 {
+                        over.push((name.clone(), site));
+                    }
                     let name = if summary.effects.len() >= MANY { Name::of(name.root) } else { name };
                     summary.effects.entry(name).or_insert((0, site)).0 |= effect;
                 }
+                if !over.is_empty() {
+                    ended.push((op, over));
+                }
             }
+            (f.taken, f.ended) = (taken, ended);
             if naming.summaries.get(&f.op) != Some(&summary) {
                 naming.summaries.insert(f.op, summary);
                 changed = true;
@@ -1162,18 +1201,9 @@ pub(crate) fn summarize(module: &Module, ctx: &Context, threads: &Threads<'_>) -
     }
     let mut calls = AHashMap::new();
     let mut at = AHashMap::new();
-    for f in &functions {
-        for &op in &f.objects.ops {
-            let (effects, operands) = naming.effects(f, op);
-            if !operands.is_empty() {
-                calls.insert(op, operands);
-            }
-            let ended: Vec<(Name, OpId)> =
-                effects.into_iter().filter(|e| e.1 & (END | DIVIDE) != 0).map(|(name, _, site)| (name, site)).collect();
-            if !ended.is_empty() {
-                at.insert(op, ended);
-            }
-        }
+    for f in &mut functions {
+        calls.extend(f.taken.drain(..));
+        at.extend(f.ended.drain(..));
     }
     let of_context = naming
         .summaries
