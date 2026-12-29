@@ -14,7 +14,7 @@
 //! before its scope ends, not in a frame. What cannot be followed is an error, which `assumeShareable` (`@semantics(assume_shareable)`)
 //! answers.
 
-use std::cell::OnceCell;
+use std::sync::OnceLock;
 use std::collections::BTreeSet;
 
 use ahash::{AHashMap, AHashSet};
@@ -1223,7 +1223,7 @@ pub(crate) fn check(
     module: &Module,
     ctx: &Context,
     in_scratch: &AHashSet<OpId>,
-    inferred: &OnceCell<place_infer::Inferred>,
+    inferred: &OnceLock<place_infer::Inferred>,
 ) -> Vec<Finding> {
     let threads = Threads::new(module, ctx);
     // the program is judged as it was written: a module `rls` has rewritten was checked before it was

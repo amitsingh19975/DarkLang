@@ -1,7 +1,7 @@
 //! Task and thread region ordering and scratch-escape checks (`E369`, `E370`), built on `place_infer`
 //! and the context handle facts from `region_tree`.
 
-use std::cell::OnceCell;
+use std::sync::OnceLock;
 
 use ahash::{AHashMap, AHashSet};
 
@@ -63,7 +63,7 @@ pub(crate) fn scratch(module: &Module, ctx: &Context) -> Scratch {
 pub(in crate::parser::passes) fn check_order(
     tree: &Tree<'_, '_>,
     in_scratch: &AHashSet<OpId>,
-    inferred: &OnceCell<place_infer::Inferred>,
+    inferred: &OnceLock<place_infer::Inferred>,
 ) -> Vec<Finding> {
     let mut found = Vec::new();
     let running = leaving_running(tree);

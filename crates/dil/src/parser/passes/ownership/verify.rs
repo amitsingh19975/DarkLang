@@ -1,12 +1,52 @@
 use super::*;
+use rayon::prelude::*;
 
+/// What the check of every function reads: known of the whole module, and the same for each worker.
+struct Shared<'a> {
+    module: &'a Module,
+    ctx: &'a Context,
+    sigs: AHashMap<OpId, Sig>,
+    symbols: std::sync::Arc<SymbolTableInfo>,
+    leaks: bool,
+    explain: bool,
+    scratch: crate::parser::passes::place_tree::Scratch,
+    in_scratch: std::sync::OnceLock<AHashSet<OpId>>,
+    inferred: std::sync::OnceLock<crate::parser::passes::place_infer::Inferred>,
+    threads: std::sync::OnceLock<Vec<crate::parser::passes::region_tree::Finding>>,
+}
+
+impl Shared<'_> {
+    /// A checker with caches of its own.
+    fn checks(&self) -> Checks<'_> {
+        Checks {
+            module: self.module,
+            ctx: self.ctx,
+            sigs: &self.sigs,
+            symbols: &self.symbols,
+            leaks: self.leaks,
+            explain: self.explain.then(std::cell::RefCell::default),
+            no_resize_blocks: Default::default(),
+            pointees: Default::default(),
+            pointees_done: Default::default(),
+            returns: Default::default(),
+            threads: &self.threads,
+            scratch: &self.scratch,
+            in_scratch: &self.in_scratch,
+            inferred: &self.inferred,
+            fn_ops: Default::default(),
+            callee_cache: Default::default(),
+        }
+    }
+}
+
+/// What one checker does: it works for one thread, and what it shares with the others is in [`Shared`].
 pub(in crate::parser::passes) struct Checks<'a> {
     pub(in crate::parser::passes) module: &'a Module,
     pub(in crate::parser::passes) ctx: &'a Context,
     /// The modes of the functions that name any, by function.
-    pub(super) sigs: AHashMap<OpId, Sig>,
+    pub(super) sigs: &'a AHashMap<OpId, Sig>,
     /// What a call's callee path names, from where the call is made.
-    pub(super) symbols: std::sync::Arc<SymbolTableInfo>,
+    pub(super) symbols: &'a SymbolTableInfo,
     pub(super) leaks: bool,
     /// What the check made of each value, as text, when it is asked to say.
     pub(super) explain: Option<std::cell::RefCell<String>>,
@@ -17,12 +57,12 @@ pub(in crate::parser::passes) struct Checks<'a> {
     pub(super) pointees_done: std::cell::RefCell<AHashSet<OpId>>,
     pub(super) returns: std::cell::RefCell<AHashMap<OpId, Option<usize>>>,
     /// What the context tree and place tree find across the module, built once.
-    pub(super) threads: std::cell::OnceCell<Vec<crate::parser::passes::region_tree::Finding>>,
+    pub(super) threads: &'a std::sync::OnceLock<Vec<crate::parser::passes::region_tree::Finding>>,
     /// Where scratch memory can come out of a function, and which functions it does come out of.
-    pub(super) scratch: crate::parser::passes::place_tree::Scratch,
-    pub(super) in_scratch: std::cell::RefCell<AHashSet<OpId>>,
+    pub(super) scratch: &'a crate::parser::passes::place_tree::Scratch,
+    pub(super) in_scratch: &'a std::sync::OnceLock<AHashSet<OpId>>,
     /// What functions and calls do to the regions of their arguments (`Checks::inferred`).
-    pub(super) inferred: std::cell::OnceCell<crate::parser::passes::place_infer::Inferred>,
+    pub(super) inferred: &'a std::sync::OnceLock<crate::parser::passes::place_infer::Inferred>,
     /// For each function: the position of each op, and the stores of a `Dyn` handle through a pointer, in order (`pointers.rs`).
     pub(super) fn_ops: std::cell::RefCell<AHashMap<OpId, std::rc::Rc<FnOps>>>,
     /// Cached `callee_op` resolution per `func.call` op (avoids repeated `SymbolTableInfo::resolve_from`).
@@ -277,23 +317,17 @@ impl Pass for OwnershipVerifyPass {
             }
         }
 
-        let checks = Checks {
+        let shared = Shared {
             module,
             ctx,
             sigs,
             symbols,
             leaks: self.leaks,
-            explain: self.explain.then(std::cell::RefCell::default),
-            no_resize_blocks: Default::default(),
-            pointees: Default::default(),
-            pointees_done: Default::default(),
-            returns: Default::default(),
-            threads: Default::default(),
+            explain: self.explain,
             scratch: crate::parser::passes::place_tree::scratch(module, ctx),
             in_scratch: Default::default(),
             inferred: Default::default(),
-            fn_ops: Default::default(),
-            callee_cache: Default::default(),
+            threads: Default::default(),
         };
         // every function's modes are known to a call; the bodies checked are all of them, or the instances
         let wanted: AHashSet<OpId> = if self.instances {
@@ -301,16 +335,34 @@ impl Pass for OwnershipVerifyPass {
         } else {
             AHashSet::new()
         };
-        checks.find_scratch_results();
-        for &f in functions
+        let bodies: Vec<OpId> = functions
             .iter()
-            .filter(|&&f| (!self.instances || wanted.contains(&f)) && m.attr(f, "coro.resume").is_none())
-        {
-            checks.function(f, &mut found);
+            .copied()
+            .filter(|&f| (!self.instances || wanted.contains(&f)) && m.attr(f, "coro.resume").is_none())
+            .collect();
+        // What is worked out once for the module is worked out here, before the functions are checked side by side: a
+        // worker that waited for another to work it out would hold up the pool that other is using
+        if !bodies.is_empty() {
+            shared.checks().module_findings();
+        }
+        let checked_bodies: Vec<(Vec<rep::Report>, String)> = bodies
+            .par_iter()
+            .map_init(|| shared.checks(), |checks, &f| {
+                let mut out = Vec::new();
+                checks.function(f, &mut out);
+                (out, checks.explain.as_ref().map(|text| text.take()).unwrap_or_default())
+            })
+            .collect();
+        // in the order of the functions, whatever order they were checked in
+        let mut explained = self.explain.then(String::new);
+        for (reports, text) in checked_bodies {
+            found.extend(reports);
+            if let Some(all) = &mut explained {
+                all.push_str(&text);
+            }
         }
         let checked: Vec<OpId> = functions.iter().copied().filter(|f| !self.instances || wanted.contains(f)).collect();
-        super::globals::check(module, ctx, &checks.symbols, &checks.sigs, target, &checked, &mut found);
-        let explained = checks.explain.map(|t| t.into_inner());
+        super::globals::check(module, ctx, &shared.symbols, &shared.sigs, target, &checked, &mut found);
         let failed = !found.is_empty();
         for report in &found {
             cx.diagnostics().report(report);

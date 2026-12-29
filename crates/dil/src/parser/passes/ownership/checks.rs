@@ -1811,7 +1811,7 @@ impl Checks<'_> {
 
     fn scratch_results(&self, flow: &mut Flow, call: OpId) {
         let Some(reached) = self.scratch.calls.get(&call) else { return };
-        if !reached.iter().any(|t| self.in_scratch.borrow().contains(t)) {
+        if !reached.iter().any(|t| self.in_scratch().contains(t)) {
             return;
         }
         let Some(context) = self.module.op(call).operands.last().map(|u| u.value) else { return };
@@ -1826,12 +1826,25 @@ impl Checks<'_> {
     }
 
     /// Which of the candidates do hand out scratch memory: their results hold something of the context.
-    pub(super) fn find_scratch_results(&self) {
-        if self.scratch.candidates.is_empty() {
-            return;
-        }
-        let of_context = &self.inferred().of_context;
-        self.in_scratch.borrow_mut().extend(self.scratch.candidates.iter().copied().filter(|f| of_context.contains(f)));
+    fn in_scratch(&self) -> &AHashSet<OpId> {
+        self.in_scratch.get_or_init(|| {
+            if self.scratch.candidates.is_empty() {
+                return AHashSet::new();
+            }
+            let of_context = &self.inferred().of_context;
+            self.scratch.candidates.iter().copied().filter(|f| of_context.contains(f)).collect()
+        })
+    }
+
+    /// What the context tree and place tree find across the module.
+    fn region_findings(&self) -> &[crate::parser::passes::region_tree::Finding] {
+        self.threads.get_or_init(|| crate::parser::passes::region_tree::check(self.module, self.ctx, self.in_scratch(), self.inferred))
+    }
+
+    /// Works out everything that is found once for the whole module.
+    pub(super) fn module_findings(&self) {
+        self.inferred();
+        self.region_findings();
     }
 
     pub(super) fn function(&self, f: OpId, out: &mut Vec<rep::Report>) {
@@ -1921,8 +1934,7 @@ impl Checks<'_> {
                 }
             }
         }
-        let found = self.threads.get_or_init(|| crate::parser::passes::region_tree::check(module, self.ctx, &self.in_scratch.borrow(), &self.inferred));
-        out.extend(found.iter().filter(|x| x.func == f).map(crate::parser::passes::region_tree::report));
+        out.extend(self.region_findings().iter().filter(|x| x.func == f).map(crate::parser::passes::region_tree::report));
         let holding_at = env.holding_at.take();
         crate::parser::passes::place_tree::check_function(
             self,
