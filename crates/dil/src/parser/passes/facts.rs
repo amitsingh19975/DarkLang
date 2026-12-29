@@ -109,14 +109,22 @@ impl Pass for ExportFactsPass {
                     .filter(|&o| module.op(o).name == func && module.op(o).sym_name.is_valid())
                     .filter_map(|o| Some((module.op(o).sym_name, parameter_modes(module, ctx, o)?)))
                     .collect();
-            (
-                functions,
-                modes,
-                pure_functions(module, ctx, module.root),
-                super::purity::infer_effects(module, ctx, module.root),
-                super::effects::may_unwind_functions(module, ctx),
-                super::effects::may_free_functions(module, ctx),
-            )
+            // each only reads the module, so they run side by side
+            let ((pure, effects), (may_unwind, may_free)) = rayon::join(
+                || {
+                    rayon::join(
+                        || pure_functions(module, ctx, module.root),
+                        || super::purity::infer_effects(module, ctx, module.root),
+                    )
+                },
+                || {
+                    rayon::join(
+                        || super::effects::may_unwind_functions(module, ctx),
+                        || super::effects::may_free_functions(module, ctx),
+                    )
+                },
+            );
+            (functions, modes, pure, effects, may_unwind, may_free)
         };
         let mut ed = cx.edit()?;
         let (mut hinted, mut readonly) = (0u64, 0u64);
@@ -341,6 +349,20 @@ mod tests {
                 && !text.contains("memref.load %d[%i] {readonly}"),
             "{text}"
         );
+    }
+
+    /// What one function does is found in its callers, also round a cycle of them.
+    #[test]
+    fn what_a_callee_does_reaches_its_callers_round_a_cycle() {
+        let text = exported(
+            "func.func @a(%m: memref<?xi32> {own}) {\n func.call @b(%m) : (memref<?xi32>) -> ()\n func.return\n}\n\
+            func.func @b(%m: memref<?xi32> {own}) {\n func.call @a(%m) : (memref<?xi32>) -> ()\n func.call @release(%m) : (memref<?xi32>) -> ()\n func.return\n}\n\
+            func.func @release(%m: memref<?xi32> {own}) {\n memref.dealloc %m : memref<?xi32>\n func.return\n}\n\
+            func.func @keeps(%x: i32) -> i32 {\n %r = func.call @keeps(%x) : (i32) -> i32\n func.return %r : i32\n}",
+        );
+        let header = |name: &str| text.lines().find(|l| l.contains("func.func") && l.contains(&format!("@{name}("))).expect("the function").to_owned();
+        assert!(!header("a").contains("nofree") && !header("b").contains("nofree"), "{text}");
+        assert!(header("keeps").contains("nofree"), "{text}");
     }
 
     /// A destructor allocates nothing and still frees: told `nofree`, LLVM may assume the memory lives on.

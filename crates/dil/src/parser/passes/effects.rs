@@ -11,6 +11,7 @@
 use ahash::{AHashMap, AHashSet};
 use dark_lang_common::{index::Index, value_store::IdentifierId};
 use dark_lang_diagnostics::errors::diganostic_error::{NoAllocBroken, NoUnwindBroken};
+use rayon::prelude::*;
 
 use super::purity::{callee_name, has_semantics};
 use crate::parser::{
@@ -84,27 +85,52 @@ fn may(module: &Module, ctx: &Context, what: Effect2) -> AHashSet<IdentifierId> 
             bodies.push((o, d.sym_name));
         }
     }
-    loop {
-        let mut changed = false;
-        for &(f, name) in &bodies {
-            if may.contains(&name) {
-                continue;
-            }
-            let bad = ops_under(module, f).into_iter().any(|op| {
-                op != f
-                    && (local(module, op, what)
-                        || (module.get_string(module.op(op).name) == "func.call"
-                            && callee_name(module, ctx, op).is_some_and(|c| may.contains(&c))))
+    // each body is looked at once: what it does itself, or else whom it calls
+    let looked: Vec<(bool, Vec<IdentifierId>)> = bodies
+        .par_iter()
+        .map(|&(f, _)| {
+            let mut callees = Vec::new();
+            let does = ops_under(module, f).into_iter().any(|op| {
+                if op == f {
+                    return false;
+                }
+                if local(module, op, what) {
+                    return true;
+                }
+                if module.get_string(module.op(op).name) == "func.call"
+                    && let Some(callee) = callee_name(module, ctx, op)
+                {
+                    callees.push(callee);
+                }
+                false
             });
-            if bad {
-                may.insert(name);
-                changed = true;
-            }
+            callees.sort_unstable_by_key(|c| c.index());
+            callees.dedup();
+            (does, callees)
+        })
+        .collect();
+    // then from the ones known to, up to their callers
+    let mut callers: AHashMap<IdentifierId, Vec<IdentifierId>> = AHashMap::new();
+    let mut found = Vec::new();
+    for (&(_, name), (does, callees)) in bodies.iter().zip(&looked) {
+        if *does {
+            found.push(name);
+            continue;
         }
-        if !changed {
-            return may;
+        for &callee in callees {
+            callers.entry(callee).or_default().push(name);
         }
     }
+    found.extend(may.iter().copied());
+    may.extend(found.iter().copied());
+    while let Some(name) = found.pop() {
+        for &caller in callers.get(&name).into_iter().flatten() {
+            if may.insert(caller) {
+                found.push(caller);
+            }
+        }
+    }
+    may
 }
 
 /// Whole-program set of functions that may unwind (including bodyless `@import` functions not tagged

@@ -13,6 +13,7 @@
 //! no way) and a note a conversion made is a warning (`E192`).
 
 use ahash::AHashMap;
+use rayon::prelude::*;
 use dark_lang_diagnostics::errors::diganostic_error::{
     MlirAttrsFailed, MlirConvertFailed, MlirFallback, MlirNote, NoLowering,
 };
@@ -146,63 +147,100 @@ impl Pass for CheckMlirPass {
     fn run(&mut self, cx: &mut PassCx<'_>, target: OpId) -> PassResult {
         let ctx = cx.ctx_shared();
         let module = cx.module();
-        let mut failed = false;
-        let mut dialects: AHashMap<crate::parser::ir::dialect::reg::DialectId, Option<ArcDialect>> =
-            AHashMap::new();
         let named = NamedGlobals::default();
-        visit(module, target, &mut |op| {
-            let id = module.op(op).dialect;
-            let Some(d) = dialects
-                .entry(id)
-                .or_insert_with(|| module.resolve_dialect(&ctx, id))
-                .clone()
-            else {
-                return true;
-            };
+        let mut found: Vec<(OpId, Finding)> = Vec::new();
+        let mut dialects = Dialects::new();
+        // one look at every op, which changes nothing: what is directly under the target is checked side by side
+        if check_op(module, &ctx, &mut dialects, &named, target, &mut found) {
+            let tops: Vec<OpId> = module
+                .op(target)
+                .regions
+                .iter()
+                .flat_map(|&region| &module.region(region).blocks)
+                .flat_map(|&block| module.block_ops(block))
+                .collect();
+            let under: Vec<Vec<(OpId, Finding)>> = tops
+                .par_iter()
+                .map_init(Dialects::new, |dialects, &top| {
+                    let mut found = Vec::new();
+                    visit(module, top, &mut |op| check_op(module, &ctx, dialects, &named, op, &mut found));
+                    found
+                })
+                .collect();
+            found.extend(under.into_iter().flatten());
+        }
+        // said in program order, whatever order they were found in
+        let mut failed = false;
+        for (op, finding) in found {
             let name = module.get_string(module.op(op).name);
-            match classify(&d, &ctx, module, op, &named) {
-                Disposition::Failed(why) => {
-                    cx.diagnostics()
-                        .error_at(op, MlirConvertFailed::diag(name, &why));
-                    failed = true;
-                    false
+            match finding {
+                Finding::Failed(why) => cx.diagnostics().error_at(op, MlirConvertFailed::diag(name, &why)),
+                Finding::Attrs(why) => cx.diagnostics().error_at(op, MlirAttrsFailed::diag(name, &why)),
+                Finding::NoLowering => cx.diagnostics().error_at(op, NoLowering::diag(name, "an MLIR op, or a lowering to one")),
+                Finding::Note(note) => {
+                    cx.diagnostics().warning_at(op, MlirNote::diag(name, &note));
+                    continue;
                 }
-                Disposition::Converted(emit) => {
-                    for note in &emit.warnings {
-                        cx.diagnostics().warning_at(op, MlirNote::diag(name, note));
-                    }
-                    false
+                // the op is lowered the way the VM gets it (or the way the dialect prefers for MLIR): say so, as MLIR may have
+                // optimized the original better
+                Finding::Fallback(to) => {
+                    cx.diagnostics().warning_at(op, MlirFallback::diag(name, to));
+                    continue;
                 }
-                Disposition::Crosses => {
-                    // what the dialect asks for, now, so that a failure is a diagnostic at the op and not an error of the build
-                    let mut attrs = own_attrs(&ctx, module, op);
-                    if let Err(why) = d.mlir_op_attrs(&ctx, module, op, &mut attrs) {
-                        cx.diagnostics()
-                            .error_at(op, MlirAttrsFailed::diag(name, &why));
-                        failed = true;
-                    }
-                    true
-                }
-                Disposition::Left => {
-                    match fallback_target(&d, name) {
-                        // the op is lowered the way the VM gets it (or the way the dialect prefers for MLIR): say so, as MLIR may have
-                        // optimized the original better
-                        Some(to) => cx
-                            .diagnostics()
-                            .warning_at(op, MlirFallback::diag(name, to)),
-                        None => {
-                            cx.diagnostics().error_at(
-                                op,
-                                NoLowering::diag(name, "an MLIR op, or a lowering to one"),
-                            );
-                            failed = true;
-                        }
-                    }
-                    true
-                }
-            }
-        });
+            };
+            failed = true;
+        }
         if failed { Err(PassFailure) } else { Ok(()) }
+    }
+}
+
+/// The dialects looked up so far.
+type Dialects = AHashMap<crate::parser::ir::dialect::reg::DialectId, Option<ArcDialect>>;
+
+/// What [`CheckMlirPass`] has to say of an op.
+enum Finding {
+    Failed(String),
+    Attrs(String),
+    Note(String),
+    Fallback(&'static str),
+    NoLowering,
+}
+
+/// Puts what there is to say of `op` on `found`; whether what is inside it is to be looked at too.
+fn check_op(
+    module: &Module,
+    ctx: &Context,
+    dialects: &mut Dialects,
+    named: &NamedGlobals,
+    op: OpId,
+    found: &mut Vec<(OpId, Finding)>,
+) -> bool {
+    let id = module.op(op).dialect;
+    let Some(d) = dialects.entry(id).or_insert_with(|| module.resolve_dialect(ctx, id)).clone() else {
+        return true;
+    };
+    match classify(&d, ctx, module, op, named) {
+        Disposition::Failed(why) => {
+            found.push((op, Finding::Failed(why.to_string())));
+            false
+        }
+        Disposition::Converted(emit) => {
+            found.extend(emit.warnings.into_iter().map(|note| (op, Finding::Note(note))));
+            false
+        }
+        Disposition::Crosses => {
+            // what the dialect asks for, now, so that a failure is a diagnostic at the op and not an error of the build
+            let mut attrs = own_attrs(ctx, module, op);
+            if let Err(why) = d.mlir_op_attrs(ctx, module, op, &mut attrs) {
+                found.push((op, Finding::Attrs(why.to_string())));
+            }
+            true
+        }
+        Disposition::Left => {
+            let finding = fallback_target(&d, module.get_string(module.op(op).name)).map_or(Finding::NoLowering, Finding::Fallback);
+            found.push((op, finding));
+            true
+        }
     }
 }
 
