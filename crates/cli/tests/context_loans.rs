@@ -419,6 +419,27 @@ fn while_a_child_region_is_open_its_parent_is_not_taken_from() {
     assert!(fine.starts_with("11 1\n"), "{fine}");
 }
 
+/// Several values lend the same memory and are at one place in the source: which of them an error names is the same in
+/// every build, not what a hash map's order made of it.
+#[test]
+fn the_borrower_an_error_names_is_the_same_in_every_build() {
+    let older = "context.allocator = context.temp\n    v := Vec(i64).new()\n    v.push(11)\n    r := context.temp.child()";
+    let close = "\n    println(f\"{v[0]}\")\n    _ = r.asDyn(Allocator)";
+    for (make, body) in [("", "v.push(12)"), ("grow :: fn(v: inout Vec(i64)) { v.push(12) }", "grow(&v)"), ("", "context.temp.reset()")] {
+        let source = REGION.replace("%MAKE%", make).replace("%BODY%", &format!("{older}\n    {body}{close}"));
+        // the report, without the lines that name this build's own directory or how long it took
+        let report = || {
+            let out = dark(&source);
+            out.lines().filter(|l| !l.contains("-->") && !l.contains("checking") && !l.contains("Finished")).collect::<Vec<_>>().join("\n")
+        };
+        let first = report();
+        assert!(first.contains("E371"), "{first}");
+        for _ in 0..7 {
+            assert_eq!(report(), first);
+        }
+    }
+}
+
 /// `tempScope` opens its region inside itself: what the closure grows of the scratch memory outside is refused at the call.
 #[test]
 fn a_closure_run_in_a_region_does_not_grow_what_is_outside_it() {

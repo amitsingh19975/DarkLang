@@ -20,8 +20,9 @@ impl Argument {
 pub(in crate::parser::passes) fn module_value_order(
     module: &Module,
     v: ValueId,
-) -> crate::parser::ir::loc::TokenSpanIndex {
-    module.value(v).name_span
+) -> (crate::parser::ir::loc::TokenSpanIndex, u32) {
+    // many values are at one place in the source: left tied, a hash map's order would choose between them
+    (module.value(v).name_span, dark_lang_adt::arena::ArenaKey::index(v))
 }
 
 /// A use of memory: through which operand, of which part of which root.

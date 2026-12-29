@@ -136,7 +136,7 @@ impl Checks<'_> {
             .chain(loans.keys())
             .copied()
             .collect();
-        values.sort_by_key(|v| module.value(*v).name_span);
+        values.sort_by_key(|v| module_value_order(module, *v));
         values.dedup();
         let mut text = format!("@{}\n", module.get_ident(module.op(f).sym_name));
         let place = |l: &Loan| {
