@@ -30,7 +30,10 @@ pub(super) fn dump(
                     .and_then(|()| w.write_extra_attrs(ctx, module, op.attrs, &["msg", "labels"], " ")),
             )
         }
-        "cf.panic" => Some(panic_form(w, ctx, module, op, "cf.panic", 0)),
+        "cf.panic" => Some(
+            panic_form(w, ctx, module, op, "cf.panic", 0)
+                .and_then(|()| w.write_extra_attrs(ctx, module, op.attrs, &["msg", "labels"], " ")),
+        ),
         "cf.br" if op.operands.is_empty() && op.successors.len() == 1 => Some((|| {
             w.write_str("cf.br ")?;
             w.write_successor(ctx, module, &op.successors[0])

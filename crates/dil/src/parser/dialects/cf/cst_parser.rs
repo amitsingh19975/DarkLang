@@ -59,6 +59,7 @@ impl IrCstParser for CfDialect {
             "cf.panic" => {
                 message(p);
                 panic_tail(p);
+                p.opt_attr_dict();
             }
             _ => return CstParserResult::Skip,
         }

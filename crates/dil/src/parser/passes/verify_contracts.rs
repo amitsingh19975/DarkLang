@@ -36,9 +36,9 @@ use std::sync::LazyLock;
 use ahash::{AHashMap, AHashSet};
 use rayon::iter::{IntoParallelRefIterator as _, ParallelIterator as _};
 
-use super::{AFTER_NEVER, ASSERT_SINK, CLAIMS_UNREACHABLE};
+use super::{AFTER_NEVER, ASSERT_SINK, CLAIMS_UNREACHABLE, USER_ASSERT};
 
-use dark_lang_diagnostics::errors::diganostic_error::{CannotVerify, ContradictoryPre, SolverFailed, Unproved};
+use dark_lang_diagnostics::errors::diganostic_error::{CannotVerify, ContradictoryPre, KeptAssert, SolverFailed, Unproved};
 use dark_lang_diagnostics::errors::Diag;
 
 use memory::{Cell, Memory, Summary};
@@ -160,6 +160,16 @@ fn record(query: &str, verdict: &str) {
     }
 }
 
+/// What proving one function gave.
+struct Outcome {
+    function: OpId,
+    /// Whether its checks are all proved, but for the `asserts` that stay.
+    proved: bool,
+    found: Vec<Failure>,
+    asserts: Vec<(OpId, OpId, Diag)>,
+    trusted: Vec<OpId>,
+}
+
 impl Pass for VerifyContractsPass {
     fn name(&self) -> &'static str {
         "verify-contracts"
@@ -178,7 +188,7 @@ impl Pass for VerifyContractsPass {
         let mut proved = Vec::new();
         let mut found = Vec::new();
         let cache = self.cache.as_deref();
-        let outcomes: Vec<(OpId, bool, Vec<Failure>, Vec<OpId>)> = chosen
+        let outcomes: Vec<Outcome> = chosen
             .par_iter()
             .map(|&function| {
                 let mut rejected = AHashSet::new();
@@ -196,7 +206,7 @@ impl Pass for VerifyContractsPass {
                     let proved = outcome.is_ok() && run.found.is_empty() && !run.unchecked;
                     let mut found = run.found;
                     found.extend(outcome.err());
-                    break (function, proved, found, run.trusted);
+                    break Outcome { function, proved, found, asserts: run.kept, trusted: run.trusted };
                 }
             })
             .collect();
@@ -205,7 +215,8 @@ impl Pass for VerifyContractsPass {
             symbol.split('$').next().unwrap_or_default().to_owned()
         };
         // (in the order of the functions, however they finished)
-        for (function, ok, failures, trusted) in outcomes {
+        let mut warned = AHashSet::new();
+        for Outcome { function, proved: ok, found: failures, asserts, trusted } in outcomes {
             if self.report {
                 let mut lines: Vec<String> = trusted
                     .into_iter()
@@ -226,8 +237,15 @@ impl Pass for VerifyContractsPass {
                 lines.dedup();
                 lines.iter().for_each(|line| eprintln!("{line}"));
             }
+            let mut stay = AHashSet::new();
+            for (keep, at, diag) in asserts {
+                stay.insert(keep);
+                if warned.insert(at) {
+                    cx.diagnostics().warning_at(PassLoc::Op(at), diag);
+                }
+            }
             if ok {
-                proved.push(function);
+                proved.push((function, stay));
             }
             found.extend(failures);
         }
@@ -239,7 +257,13 @@ impl Pass for VerifyContractsPass {
             return Err(PassFailure);
         }
         // what each proved function keeps is read before anything is inlined: a callee brings marks and checks of its own
-        let kept: Vec<(OpId, AHashSet<OpId>)> = proved.into_iter().map(|function| (function, kept_checks(module, ctx, function))).collect();
+        let kept: Vec<(OpId, AHashSet<OpId>)> = proved
+            .into_iter()
+            .map(|(function, mut stay)| {
+                stay.extend(kept_checks(module, ctx, function));
+                (function, stay)
+            })
+            .collect();
         let ops = ops_under(module, target);
         let marked = ops.iter().any(|&op| is_mark(module, ctx, op));
         let contracts: Vec<OpId> = ops.iter().copied().filter(|&op| attr(module, ctx, op, "contract_of").is_some()).collect();
@@ -493,6 +517,10 @@ struct Run<'a> {
     /// The verified function's parameters: their names in the source and in the script.
     params: Vec<(String, Term)>,
     found: Vec<Failure>,
+    /// The `assert`s not shown, which stay: what of the function to keep for each, where to say so, and what.
+    kept: Vec<(OpId, OpId, Diag)>,
+    /// The call of the function being proved that is being followed.
+    site: Option<OpId>,
     depth: u32,
     /// Between the marks around this function's leading asserts, which count as its `pre`.
     lifting: bool,
@@ -545,7 +573,7 @@ struct Run<'a> {
 
 impl<'a> Run<'a> {
     fn new(module: &'a Module, ctx: &'a Context, symbols: &'a SymbolTableInfo, cache: Option<&'a Path>) -> Self {
-        Run { module, ctx, symbols, script: String::new(), names: 0, env: AHashMap::new(), params: Vec::new(), found: Vec::new(), depth: 0, lifting: false, callee_lifting: false, owed: false, assuming: false, proving: OpId::default(), calls_back: AHashMap::new(), trusted: Vec::new(), proved_here: &[], measure: None, checking: None, ends: Ends::default(), compared: AHashMap::new(), rejected: AHashSet::new(), failed: AHashSet::new(), after: None, mixed: false, unchecked: false, initial: AHashMap::new(), eras: 0, extents: AHashMap::new(), escaped: AHashSet::new(), param_names: AHashMap::new(), summaries: AHashMap::new(), cache, at: OpId::default() }
+        Run { module, ctx, symbols, script: String::new(), names: 0, env: AHashMap::new(), params: Vec::new(), found: Vec::new(), kept: Vec::new(), site: None, depth: 0, lifting: false, callee_lifting: false, owed: false, assuming: false, proving: OpId::default(), calls_back: AHashMap::new(), trusted: Vec::new(), proved_here: &[], measure: None, checking: None, ends: Ends::default(), compared: AHashMap::new(), rejected: AHashSet::new(), failed: AHashSet::new(), after: None, mixed: false, unchecked: false, initial: AHashMap::new(), eras: 0, extents: AHashMap::new(), escaped: AHashSet::new(), param_names: AHashMap::new(), summaries: AHashMap::new(), cache, at: OpId::default() }
     }
 
     fn op_name(&self, op: OpId) -> &'a str {
@@ -647,13 +675,35 @@ impl<'a> Run<'a> {
 
     /// `holds` has to be true wherever `reach` is; it is taken as true from here on.
     fn prove(&mut self, reach: &str, holds: &str, what: &str) -> Result<(), Failure> {
+        if let Some(why) = self.unproved(reach, holds)? {
+            self.found.push((self.at, Unproved::diag(what, &why)));
+        }
+        Ok(())
+    }
+
+    /// An `assert` at `op` that need not be proved where the program wrote it itself: it stays in the program, which stops
+    /// there when it is false, so what follows may rely on it.
+    fn prove_assert(&mut self, op: OpId, reach: &str, holds: &str, what: &str) -> Result<(), Failure> {
+        // (in what is followed, only a call of the program's leaves something to keep it in)
+        let stays = attr(self.module, self.ctx, op, USER_ASSERT).is_some() && !self.callee_lifting && (self.depth == 0 || self.site.is_some());
+        if !stays {
+            return self.prove(reach, holds, what);
+        }
+        if let Some(why) = self.unproved(reach, holds)? {
+            self.kept.push((self.site.unwrap_or(op), self.at, KeptAssert::diag(&why)));
+        }
+        Ok(())
+    }
+
+    /// Asks whether `holds` wherever `reach` does, and takes it as given from here; why not, where it is not shown.
+    fn unproved(&mut self, reach: &str, holds: &str) -> Result<Option<String>, Failure> {
         // (a check inside a `post` may be one this build leaves out: nothing follows from it)
         if self.assuming {
-            return Ok(());
+            return Ok(None);
         }
         let (verdict, model) = self.solve(&format!("(and {reach} (not {holds}))"))?;
-        match verdict {
-            Verdict::Unsat => {}
+        let why = match verdict {
+            Verdict::Unsat => None,
             Verdict::Sat => {
                 // small numbers read better, where there are any
                 let small: Vec<String> = self
@@ -666,13 +716,12 @@ impl<'a> Run<'a> {
                     .collect();
                 let near = self.solve(&format!("(and {reach} (not {holds}) {})", small.join(" ")))?;
                 let model = if near.0 == Verdict::Sat { near.1 } else { model };
-                let why = self.counterexample(&model);
-                self.found.push((self.at, Unproved::diag(what, &why)));
+                Some(self.counterexample(&model))
             }
-            Verdict::Unknown => self.found.push((self.at, Unproved::diag(what, "the solver could not decide it within its limit"))),
-        }
+            Verdict::Unknown => Some("the solver could not decide it within its limit".to_owned()),
+        };
         self.assume(reach, holds);
-        Ok(())
+        Ok(why)
     }
 
     fn assume(&mut self, reach: &str, holds: &str) {
@@ -1060,7 +1109,9 @@ impl<'a> Run<'a> {
                     }
                 }
                 let result = results[0];
-                let value = attr(self.module, self.ctx, op, "value");
+                // (the guard of a check the build leaves out: what is inside it is proved, but not known after it)
+                let stripped = !self.lifting && !self.callee_lifting && attr(self.module, self.ctx, op, "safetyCheck").is_some();
+                let value = attr(self.module, self.ctx, op, "value").filter(|_| !stripped);
                 Some(match value.and_then(|v| self.integer(v)) {
                     Some(n) => self.constant(result, n),
                     None => self.arbitrary(result),
@@ -1221,7 +1272,10 @@ impl<'a> Run<'a> {
                     self.prove(reach, &c, "the callee's leading `assert`, which counts as its `pre`")?;
                 } else {
                     let what = self.check_name(op);
-                    self.prove(reach, &c, &what)?;
+                    match own {
+                        true => self.prove_assert(op, reach, &c, &what)?,
+                        false => self.prove(reach, &c, &what)?,
+                    }
                 }
                 None
             }
@@ -1267,7 +1321,7 @@ impl<'a> Run<'a> {
                 if self.lifting {
                     self.require(reach, "false")?;
                 } else {
-                    self.prove(reach, "false", "this assertion")?;
+                    self.prove_assert(op, reach, "false", "this assertion")?;
                 }
                 None
             }
@@ -1312,9 +1366,16 @@ impl<'a> Run<'a> {
                     let Some(callee) = callee else { return Err(self.unsupported("a call to what is not a function")) };
                     return self.call(callee, operands, &results, reach, memory);
                 };
+                let outermost = self.depth == 0;
+                if outermost {
+                    self.site = Some(op);
+                }
                 self.depth += 1;
                 let exits = self.region(region, operands.to_vec(), reach.to_owned(), memory.clone(), false)?;
                 self.depth -= 1;
+                if outermost {
+                    self.site = None;
+                }
                 self.leave(exits, &results, memory);
                 return Ok(());
             }

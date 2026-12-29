@@ -34,6 +34,8 @@ read still told the compiler `val <= 10`. Section 6 says what holds now.
 
 ## 3. Syntax
 
+This section is the syntax built today. The design that replaces it (a `contract` block) is [contracts.md](contracts.md).
+
 ### Turning it on
 
 ```text
@@ -69,7 +71,7 @@ run on every build, debug and release. The solver's answers are remembered for e
 | `@invariant(c)` | on a struct (as now) | true of every value of the type (section 6) |
 | `old(x)` | in `post` and `invariant` | the value `x` had on entry |
 | `forall(range) { \|i\| c }`, `exists(..)` | in any clause | quantifiers, erased at run time |
-| `assert(c)` | statement | must be proved, then is known |
+| `assert(c)` | statement | proved, or kept with a warning; known afterwards either way while safety checks keep it ([contracts.md](contracts.md), "`assert` in the body") |
 | `assume(c)` | statement | **trusted**: known without proof, and reported |
 | `@trusted` | on a function | its contract is taken as given, its body is not checked, and it is reported |
 
@@ -111,6 +113,23 @@ A clause is an ordinary `bool` expression with these limits, checked by the comp
 
 Arithmetic in a clause means the same as in code (machine widths, and it must not overflow). Unbounded integers in clauses (`x.toMath()`) are
 left for later.
+
+### Quantifiers over elements (proposed, not built)
+
+`forall` and `exists` take an integer range today. A second form takes a `Slice(T)` and gives the closure each element, for a
+condition that does not depend on where an element is:
+
+```text
+forall(xs) { |x| x >= 0 }        // forall(0..xs.len()) { |i| xs[i] >= 0 }
+exists(xs) { |x| x == target }   // exists(0..xs.len()) { |i| xs[i] == target }
+```
+
+- It means exactly the range form on the right: `forall` of an empty slice is true, `exists` is false, and both stop at the first
+  element that decides them.
+- Like the range form it is an ordinary function in `std.core.assert`, so it also runs as code.
+- The element is read, not moved or copied out: the closure takes it `in`.
+- A condition that relates positions, such as sortedness, keeps the range form.
+- Proving it needs what the range form over a slice needs (phase 3).
 
 ## 5. Semantics
 

@@ -95,10 +95,9 @@ main :: fn() {
 #[test]
 fn what_cannot_be_proved_is_refused() {
     let p = Program::new("refused");
-    let cases: [(&str, &[&str]); 7] = [
+    let cases: [(&str, &[&str]); 6] = [
         ("f :: fn(a: u32, b: u32) -> u32 pre true = (a + b) / 2", &["E379", "integer overflow"]),
         ("f :: fn(a: u32, b: u32) -> u32 pre true = a / b", &["E379", "division by zero"]),
-        ("use std.core.assert.{ assume }\nf :: fn(a: u32, b: u32) -> u32 pre true { unsafe { assume(a < b) }\n return a }", &["E379", "assertion"]),
         ("f :: fn(a: u32, b: u32) -> u32 pre a > 5 pre a < 5 post result == 7 = a", &["E381"]),
         ("f :: fn(a: u32, b: u32) -> u32 pre true { i: u32 = 0\n for { if i >= a { break }\n i += 1 }\n return i }", &["E380", "neither"]),
         ("f :: fn(a: u32, b: u32) -> u32 pre true { x: f32 = 1.0\n y := x + x\n return a }", &["E380"]),
@@ -111,6 +110,12 @@ fn what_cannot_be_proved_is_refused() {
     for (function, wanted) in cases {
         p.refuses(&format!("{function}\nmain :: fn() {{ println(f\"{{f(1, 2)}}\") }}"), &["main.dk"], wanted);
     }
+    // `assume` is an `assert` where safety checks are on; off, nothing checks it, so it has to be shown
+    let assumed = "use std.core.assert.{ assume }\nf :: fn(a: u32, b: u32) -> u32 pre true { unsafe { assume(a < b) }\n return a }\nmain :: fn() { println(f\"{f(1, 2)}\") }";
+    let warned = p.dark(assumed, &["main.dk"]);
+    let err = String::from_utf8_lossy(&warned.stderr);
+    assert!(warned.status.success() && err.contains("warning[E390]"), "{err}");
+    p.refuses(assumed, &["main.dk", "--release", "-o", "out"], &["E379", "assumed"]);
 }
 
 /// A release build leaves overflow checks and asserts out: they are proved all the same, and code nothing proves is as it was.
@@ -118,12 +123,13 @@ fn what_cannot_be_proved_is_refused() {
 fn a_release_build_proves_as_much_and_does_the_same() {
     let p = Program::new("release");
     let main = "main :: fn() { println(f\"{f(1, 2)}\") }";
-    for function in [
-        "f :: fn(a: u32, b: u32) -> u32 pre true = (a + b) / 2",
-        "f :: fn(a: u32, b: u32) -> u32 pre true { c := a\n assert(c < b)\n return a }",
-    ] {
-        p.refuses(&format!("{function}\n{main}"), &["main.dk", "--release", "-o", "out"], &["E379"]);
-    }
+    let function = "f :: fn(a: u32, b: u32) -> u32 pre true = (a + b) / 2";
+    p.refuses(&format!("{function}\n{main}"), &["main.dk", "--release", "-o", "out"], &["E379"]);
+    // an `assert` not shown is no failure, and the build that strips it still says so
+    let function = "f :: fn(a: u32, b: u32) -> u32 pre true { c := a\n assert(c < b)\n return a }";
+    let warned = p.dark(&format!("{function}\n{main}"), &["main.dk", "--release", "-o", "out"]);
+    let err = String::from_utf8_lossy(&warned.stderr);
+    assert!(warned.status.success() && err.contains("warning[E390]"), "{err}");
     let unproved = "half :: fn(a: u32) -> u32 pre true = a / 2
 main :: fn() {
     x: u32 = 4294967295
@@ -280,9 +286,11 @@ fn a_leading_assert_is_taken_as_given() {
     for args in [&["main.dk", "--run", "main"][..], &["main.dk", "--release", "--run", "main"]] {
         assert!(p.accepts(&format!("{given}\n{main}"), args).starts_with('1'), "{args:?}");
     }
-    // after another statement it is a check like any other, to be proved
-    let late = "f :: fn(a: u32, b: u32) -> u32 pre true {\n    c := a\n    assert(c < b)\n    return b - a\n}";
-    p.refuses(&format!("{late}\n{main}"), &["main.dk"], &["E379", "this assertion"]);
+    // after another statement it is no `pre`: one not shown warns and stays
+    let late = "f :: fn(a: u32, b: u32) -> u32 pre true {\n    c := a\n    assert(c < b)\n    return b - c\n}";
+    let warned = p.dark(&format!("{late}\n{main}"), &["main.dk", "-o", "out"]);
+    let err = String::from_utf8_lossy(&warned.stderr);
+    assert!(warned.status.success() && err.contains("warning[E390]"), "{err}");
     // and what its condition computes is still proved
     let overflows = "f :: fn(a: u32, b: u32) -> u32 pre true {\n    assert(a + 1 < b)\n    return b\n}";
     p.refuses(&format!("{overflows}\n{main}"), &["main.dk"], &["E379", "overflow"]);
@@ -599,7 +607,7 @@ fn structs_arrays_and_slices() {
 }
 
 /// A path that ends the program has nothing left to prove: `panic`, `exit`, `abort`, anything of type `never`, a loop with
-/// no way out. An `assert` or `unreachable()` is left out of some builds, so it never ends one.
+/// no way out. An `assert` or `unreachable()` is left out of some builds, so only a build that keeps an `assert` relies on it.
 #[test]
 fn a_path_that_never_returns_has_nothing_to_prove() {
     let p = Program::new("never");
@@ -616,12 +624,16 @@ fn a_path_that_never_returns_has_nothing_to_prove() {
     }
     p.accepts(&source("if i >= 10 || !k { panic(\"no\") }\n small(i)"), &["main.dk"]);
     p.refuses(&source("if i >= 10 && !k { panic(\"no\") }\n small(i)"), &["main.dk"], &["E379", "the callee's `pre`"]);
-    for (end, said) in [("assert(false, \"no\")", "this assertion"), ("assert(false)", "this assertion"), ("unreachable()", "never reached")] {
+    for end in ["assert(false, \"no\")", "assert(false)"] {
         let body = source(&format!("if i >= 10 {{ {end} }}\n small(i)"));
-        p.refuses(&body, &["main.dk"], &["E379", said]);
-        p.refuses(&body, &["main.dk", "--release", "-o", "out"], &["E379", said]);
+        // kept, it stops the program there; stripped, the path goes on to the call
+        p.accepts(&body, &["main.dk"]);
+        p.refuses(&body, &["main.dk", "--release", "-o", "out"], &["warning[E390]", "E379", "the callee's `pre`"]);
         p.accepts(&source(&format!("if i < 10 {{ small(i) }} else if i < 10 {{ {end} }}")), &["main.dk"]);
     }
+    let body = source("if i >= 10 { unreachable() }\n small(i)");
+    p.refuses(&body, &["main.dk"], &["E379", "never reached"]);
+    p.refuses(&body, &["main.dk", "--release", "-o", "out"], &["E379", "never reached"]);
 }
 
 /// `--unproven` reports the program's own `assert`s that nothing shows, as warnings or errors.
@@ -645,4 +657,35 @@ main :: fn() { f(1, 9) }";
     p.refuses(source, &["main.dk", "--unproven", "error", "-o", "out"], &["E386"]);
     let ran = p.dark(source, &["main.dk", "--unproven", "warn", "--run", "main"]);
     assert!(!ran.status.success(), "an assert that fails was deleted");
+}
+
+/// An `assert` that is not shown stays with a warning, and what follows relies on it: the program stops there when it is false.
+#[test]
+fn an_assert_not_shown_stays_and_is_relied_on() {
+    let p = Program::new("kept");
+    // (the first assert of the body counts as `pre`, so the one under test comes after a statement)
+    let source = "f :: fn(a: i32) -> i32
+post result > 0
+{
+    b := a
+    assert(b > 0, \"positive\")
+    return b
+}
+main :: fn() { println(f\"{f(0 - 5)}\") }";
+    let built = p.dark(source, &["main.dk", "-o", "out"]);
+    let err = String::from_utf8_lossy(&built.stderr);
+    assert!(built.status.success() && err.matches("warning[E390]").count() == 1, "{err}");
+    // proved, and the assert is still there to stop it
+    let ran = p.dark(source, &["main.dk", "--run", "main"]);
+    assert!(!ran.status.success() && String::from_utf8_lossy(&ran.stderr).contains("positive"), "{}", String::from_utf8_lossy(&ran.stderr));
+    // where the build strips it nothing is taken from it
+    p.refuses(source, &["main.dk", "--release", "-o", "out"], &["warning[E390]", "E379", "the `post`"]);
+    // the same from inside a helper that is followed
+    let helped = source.replace("assert(b > 0, \"positive\")", "must(b)") + "\n@inline\nmust :: fn(x: i32) {\n    y := x\n    assert(y > 0, \"positive\")\n}";
+    let ran = p.dark(&helped, &["main.dk", "--run", "main"]);
+    let err = String::from_utf8_lossy(&ran.stderr);
+    assert!(!ran.status.success() && err.contains("warning[E390]") && err.contains("positive"), "{helped}\n{err}");
+    // one that is shown says nothing
+    let shown = p.dark(&source.replace("b := a\n", "b: i32 = 1\n"), &["main.dk", "-o", "out"]);
+    assert!(shown.status.success() && !String::from_utf8_lossy(&shown.stderr).contains("E390"));
 }

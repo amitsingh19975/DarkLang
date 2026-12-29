@@ -60,6 +60,9 @@ impl IrConverter for CfDialect {
                 cx.results(&[]);
             }
             "cf.panic" => {
+                if let Some(dict) = cx.find(NodeKind::AttrDict) {
+                    cx.attrs_from(dict);
+                }
                 panic_parts(cx);
                 cx.results(&[]);
             }

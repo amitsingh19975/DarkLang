@@ -618,6 +618,12 @@ pub mod diganostic_error {
                      "\nstate what it rests on, with a " code("pre") " or an earlier check, or set " code("unproven") " to " code("ignore")]
             , class: User
         };
+        KeptAssert("E390", why: &str) {
+            msg: ["cannot prove this " code("assert") ", so it stays"]
+            , help: [val(why) "\n" "it is checked as the program runs, and relied on only where safety checks are on"
+                     "\nstate what it rests on with " code("pre") ", or make this an error with " code("--unproven error")]
+            , class: User
+        };
         KernelRejected("E373", why: &str) {
             msg: ["Metal cannot take this kernel, so it will not run on the GPU: " val(why)]
             , help: ["it runs on the CPU instead, many times slower, and a " code("device(\"apple\")") " launch fails"

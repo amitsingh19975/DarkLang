@@ -104,3 +104,18 @@ fn what_is_proved_of_a_program_holds_when_it_runs() {
     // a fuzzer of which nothing is proved tests nothing
     assert!(programs < 20 || proved > programs as usize, "only {proved} sets of checks proved in {programs} programs");
 }
+
+/// The form an `assert` takes when its message is put together as it fails: a branch to a `cf.panic`. One the program wrote
+/// stays and is relied on; any other has to be shown.
+#[test]
+fn an_assert_that_branches_to_a_panic_is_relied_on_where_the_program_wrote_it() {
+    let source = |marks: &str| {
+        format!(
+            "func.func @f(%a: i32) {{\n %zero = arith.constant 0 : i32\n %c = arith.cmpi sgt, %a, %zero : i32\n \
+             cf.cond_br %c, ^ok, ^fail\n^fail:\n cf.panic \"x\" {{{marks}}}\n^ok:\n %d = arith.cmpi sge, %a, %zero : i32\n \
+             cf.assert %d, \"y\"\n func.return\n}}"
+        )
+    };
+    assert_eq!(proved(&source("user_assert, assert_sink")), Ok(true));
+    assert_eq!(proved(&source("assert_sink")), Ok(false));
+}
