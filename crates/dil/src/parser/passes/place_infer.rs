@@ -11,7 +11,7 @@
 //! what it holds **at which byte offset**, so holding an allocator is not being it: resetting an arena does not reset what
 //! backs it, while taking through the arena does take from that.
 
-use std::{collections::{BTreeMap, BTreeSet}, sync::Arc};
+use std::{borrow::Cow, collections::{BTreeMap, BTreeSet}, sync::Arc};
 
 use ahash::{AHashMap, AHashSet};
 use smallvec::SmallVec;
@@ -67,7 +67,7 @@ pub(crate) enum Step {
     Block,
 }
 
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub(crate) struct Name {
     pub root: Root,
     pub path: SmallVec<[Step; 4]>,
@@ -313,6 +313,10 @@ struct Call {
     takes: bool,
 }
 
+/// A callee's names as one call knows them. The targets of an indirect call mostly name the same things, so each is worked out
+/// once; emptied when something is put in a slot, which may change what a name reads.
+type Seen<'s> = AHashMap<&'s Name, Names>;
+
 struct Naming<'t, 'a> {
     calls: AHashMap<OpId, Call>,
     words: AHashMap<OpId, Words>,
@@ -503,6 +507,14 @@ impl Naming<'_, '_> {
             };
         }
         names
+    }
+
+    /// [`Self::substitute`], remembered in `seen` where the call has `many` targets.
+    fn substituted<'c, 's>(&self, seen: &'c mut Seen<'s>, many: bool, f: &Function<'_, '_>, op: OpId, skip: usize, name: &'s Name) -> Cow<'c, Names> {
+        match many {
+            true => Cow::Borrowed(seen.entry(name).or_insert_with(|| self.substitute(f, op, skip, name))),
+            false => Cow::Owned(self.substitute(f, op, skip, name)),
+        }
     }
 
     /// Puts `held` into the local slots among `into`.
@@ -780,6 +792,7 @@ impl Naming<'_, '_> {
                     let mut blocks = Names::new();
                     // a block handed out is not the allocator, only of it
                     let dynamic = call.takes;
+                    let (mut seen, many) = (Seen::new(), called.len() > 1);
                     if let Some(receiver) = first.filter(|_| dynamic) {
                         add(&mut blocks, &is(Self::of(f, receiver)));
                     }
@@ -798,7 +811,7 @@ impl Naming<'_, '_> {
                             continue;
                         }
                         for (offset, name) in self.summaries.get(&t).into_iter().flat_map(|s| &s.returns) {
-                            hold(&mut held, self.substitute(f, op, skip, name).into_iter().map(|n| (*offset, n)));
+                            hold(&mut held, self.substituted(&mut seen, many, f, op, skip, name).iter().map(|n| (*offset, n.clone())));
                         }
                     }
                     if !blocks.is_empty()
@@ -815,9 +828,12 @@ impl Naming<'_, '_> {
                     for &t in called.iter() {
                         let Some(summary) = self.summaries.get(&t) else { continue };
                         for &(ref to, at, ref what, view) in &summary.writes {
-                            let into = self.substitute(f, op, skip, to);
-                            let what: Held = self.substitute(f, op, skip, what).into_iter().map(|n| (at, n)).collect();
-                            changed |= Self::put(f, &into, &what, view);
+                            let into = self.substituted(&mut seen, many, f, op, skip, to).into_owned();
+                            let what: Held = self.substituted(&mut seen, many, f, op, skip, what).iter().map(|n| (at, n.clone())).collect();
+                            if Self::put(f, &into, &what, view) {
+                                changed = true;
+                                seen.clear();
+                            }
                         }
                     }
                     if unseen {
@@ -910,6 +926,7 @@ impl Naming<'_, '_> {
                 on_receiver(END);
             }
         }
+        let (mut seen, many) = (Seen::new(), called.len() > 1);
         for &t in called.iter() {
             for (name, &(effect, site)) in self.summaries.get(&t).into_iter().flat_map(|s| &s.effects) {
                 // what the callee made for itself ends with it
@@ -925,7 +942,7 @@ impl Naming<'_, '_> {
                 }
                 // what a function that runs its body in a child region takes, it takes inside one
                 let child = if effect & TAKE != 0 && self.words.get(&t).is_some_and(|w| w.rewinds) { CHILD } else { 0 };
-                found.extend(self.substitute(f, op, skip, name).into_iter().map(|n| (n, effect | child, site)));
+                found.extend(self.substituted(&mut seen, many, f, op, skip, name).iter().map(|n| (n.clone(), effect | child, site)));
             }
         }
         found.retain(|x| x.0.path.last() != Some(&Step::Block));

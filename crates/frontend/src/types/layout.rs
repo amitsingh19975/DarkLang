@@ -609,7 +609,20 @@ impl<'a> Sizer<'a> {
 
     /// The layout of the generic declaration `e` given `args` (`Slice(u8)`), or of `e` itself with none: its fields' and
     /// payloads' types with the arguments put in.
+    /// The layout of the declared type `e` with `args`. Every access to a field asks for it, so it is worked out once.
     pub fn instance(&self, e: EntityId, args: &[CtValue]) -> Result<Layout, SizeStop> {
+        let ty = self.s.types.intern(Type::Nominal { entity: e, args: args.to_vec().into_boxed_slice() });
+        let mode = self.cache_mode();
+        if let Some(cached) = self.s.layout_caches.get_instance(ty, mode) {
+            return Ok(cached);
+        }
+        // (only an answer is kept: what stops it may be gone the next time)
+        let layout = self.work_out_instance(e, args)?;
+        self.s.layout_caches.insert_instance(ty, mode, layout.clone());
+        Ok(layout)
+    }
+
+    fn work_out_instance(&self, e: EntityId, args: &[CtValue]) -> Result<Layout, SizeStop> {
         let entity = self.s.entities.get(e);
         let header = match self.s.entities.header(e) {
             Some(h) => h,
@@ -3630,12 +3643,13 @@ impl TypeSummaryCache {
     }
 }
 
-/// Cross-thread session cache for [`Sizer::ir`] and [`Sizer::enum_layout_of`], keyed by
+/// Cross-thread session cache for [`Sizer::ir`], [`Sizer::enum_layout_of`] and [`Sizer::instance`], keyed by
 /// `(TypeId, mode)` where `mode` encodes `(comptime_vm, eager)`.
 #[derive(Default)]
 pub struct LayoutCaches {
     ir_types: dark_lang_adt::map::ConcurrentMap<(TypeId, u8), IrType>,
     enum_layouts: dark_lang_adt::map::ConcurrentMap<(TypeId, u8), EnumLayout>,
+    instances: dark_lang_adt::map::ConcurrentMap<(TypeId, u8), Layout>,
 }
 
 impl LayoutCaches {
@@ -3647,6 +3661,16 @@ impl LayoutCaches {
     #[inline]
     pub fn insert_ir(&self, ty: TypeId, mode: u8, ir: IrType) {
         self.ir_types.insert((ty, mode), ir);
+    }
+
+    #[inline]
+    pub fn get_instance(&self, ty: TypeId, mode: u8) -> Option<Layout> {
+        self.instances.get(&(ty, mode)).map(|r| r.clone())
+    }
+
+    #[inline]
+    pub fn insert_instance(&self, ty: TypeId, mode: u8, layout: Layout) {
+        self.instances.insert((ty, mode), layout);
     }
 
     #[inline]
