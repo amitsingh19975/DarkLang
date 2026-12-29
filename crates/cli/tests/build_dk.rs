@@ -2230,3 +2230,31 @@ fn contracts_are_left_out_where_the_build_says_so() {
     assert!(said.contains("got -1"), "{said}");
     std::fs::remove_dir_all(&root).ok();
 }
+
+/// A debug build compiles the functions in units, each on its own: the generics a unit calls have to be made in it, and
+/// an edit to a generic body has to reach the units that call it.
+#[test]
+fn a_generic_function_is_made_in_each_unit_that_calls_it() {
+    let held = |step: &str| {
+        format!(
+            "Held :: struct($T: type) {{ value: T, seen: usize }}\n\nextend Held($T) {{\n    \
+             new :: fn(value: T) -> Held(T) {{ return .{{ value = value, seen = 0usize }} }}\n    \
+             get :: fn(in self) -> T {{ return self.value {step} }}\n}}\n"
+        )
+    };
+    // (the dictionary brings in enough of the library for the build to be split into units)
+    let main = "use std.io.{ println }\nuse std.collections.{ Dict }\nuse .held.{ Held }\n\nmain :: fn() {\n    \
+                a := Held(i64).new(40i64)\n    d := Dict(i64, i64).new()\n    d.insert(1, a.get())\n    \
+                println(f\"{d.get(1).unwrapOr(0)}\")\n}\n";
+    let build = "use std.build.{ Workspace }\n\nbuild :: fn(w: inout Workspace) {\n    \
+                 w.package(\"app\", path = \"src\")\n    w.executable(\"app\", entry = \"main.dk\")\n}\n";
+    let root = project("generic-units", &[("build.dk", build), ("src/main.dk", main), ("src/held.dk", &held("+ 1"))]);
+    let run = |expected: &str| {
+        let out = dark(&root, &["build"]);
+        let said = dark(&root, &["run"]);
+        assert!(said.lines().any(|line| line == expected), "{out}\n{said}");
+    };
+    run("41");
+    std::fs::write(root.join("src/held.dk"), held("+ 2")).unwrap();
+    run("42");
+}

@@ -361,6 +361,32 @@ fn unit_of(name: &str, units: usize) -> usize {
     (h.0 % units as u64) as usize
 }
 
+/// Adds to `unit` the generic functions its functions call, and those they call. A generic function has no code of its
+/// own: an instance is made where it is called, from a body that has to be there. (Objects that make the same instance
+/// have it merged by the linker.) Being in the unit, a body is also part of what the unit's object is cached by.
+fn add_generics(
+    compiled: &crate::frontend::Compiled,
+    generics: &dark_lang_adt::map::FastMap<dark_lang_common::value_store::IdentifierId, dark_lang_dil::parser::ir::ids::OpId>,
+    unit: &mut Vec<(String, dark_lang_dil::parser::ir::ids::OpId)>,
+) {
+    use dark_lang_dil::parser::ir::{attr::AttrValue, mlir::{MlirAttr, ir_attr}};
+    let m = &compiled.module;
+    let mut added = dark_lang_adt::map::FastSet::default();
+    let mut at = 0;
+    while let Some(&(_, function)) = unit.get(at) {
+        at += 1;
+        for op in dark_lang_dil::parser::ir::walk::ops_under(m, function) {
+            if let Some(MlirAttr::Ir(AttrValue::SymbolRef(path, _))) = ir_attr(&compiled.ctx, m, op, "callee")
+                && let Some(&name) = path.last()
+                && let Some(&generic) = generics.get(&name)
+                && added.insert(name)
+            {
+                unit.push((m.get_ident(name).to_owned(), generic));
+            }
+        }
+    }
+}
+
 /// One object file to make: the functions that go in it, and whether the linked bitcode does.
 struct Unit {
     functions: dark_lang_adt::map::FastSet<String>,
@@ -519,11 +545,17 @@ pub fn compile_aot(program: &Program, opts: &AotOptions) -> Result<AotArtifacts,
             let mut app_count = 0usize;
             let mut units: Vec<Vec<(String, dark_lang_dil::parser::ir::ids::OpId)>> = vec![Vec::new(); STD_CGUS + APP_CGUS];
             let m = &compiled.module;
+            let mut generics: dark_lang_adt::map::FastMap<dark_lang_common::value_store::IdentifierId, dark_lang_dil::parser::ir::ids::OpId> =
+                Default::default();
             for op_id in m.block_ops(m.module_block()) {
                 let op = m.op(op_id);
                 if !op.sym_name.is_valid()
                     || !op.regions.iter().any(|&r| !m.region(r).blocks.is_empty())
                 {
+                    continue;
+                }
+                if dark_lang_dil::parser::ir::mlir::ir_attr(&compiled.ctx, m, op_id, "generics").is_some() {
+                    generics.insert(op.sym_name, op_id);
                     continue;
                 }
                 let sym = m.get_ident(op.sym_name).to_owned();
@@ -533,6 +565,11 @@ pub fn compile_aot(program: &Program, opts: &AotOptions) -> Result<AotArtifacts,
                 } else {
                     app_count += 1;
                     units[STD_CGUS + unit_of(&sym, APP_CGUS)].push((sym, op_id));
+                }
+            }
+            if !generics.is_empty() {
+                for unit in &mut units {
+                    add_generics(&compiled, &generics, unit);
                 }
             }
             if std_count >= 32 && app_count > 0 {

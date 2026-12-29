@@ -38,6 +38,20 @@ fn control_flow_with_block_arguments() {
     assert_eq!(sum(10), 45);
 }
 
+#[test]
+fn a_block_nothing_reaches_is_left_out() {
+    let compiled = frontend::compile(
+        "func.func @one(%n: i64) -> i64 {\n cf.br ^done(%n : i64)\n ^dead:\n %c = arith.constant 7 : i64\n cf.br ^done(%c : i64)\n ^done(%r: i64):\n func.return %r : i64\n}",
+    )
+    .expect("compiles");
+    let context = jit::context();
+    let mut module = crate::build::build(&context, &compiled).expect("builds");
+    // as a unit of a debug build is lowered: no canonicalizer runs, so nothing else removes the block
+    jit::lower_with(&context, &mut module, false).expect("lowers");
+    let lowered = module.as_operation().to_string();
+    assert!(!lowered.contains("arith."), "{lowered}");
+}
+
 #[cfg(target_arch = "aarch64")]
 mod aarch64 {
     use super::*;

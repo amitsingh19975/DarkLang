@@ -1136,8 +1136,8 @@ fn build_osr_with<'c>(
     Err(errors.join("\n"))
 }
 
-/// The places in `blocks` (a region's, the entry first) in reverse postorder of the branches, then those nothing
-/// branches to.
+/// The places in `blocks` (a region's, the entry first) that are reached from the entry, in reverse postorder of the
+/// branches.
 fn flow_order(module: &DilModule, blocks: &[dark_lang_dil::parser::ir::ids::BlockId]) -> Vec<usize> {
     let places: FastMap<_, usize> = blocks.iter().enumerate().map(|(i, &b)| (b, i)).collect();
     let targets = |at: usize| -> Vec<usize> {
@@ -1168,7 +1168,6 @@ fn flow_order(module: &DilModule, blocks: &[dark_lang_dil::parser::ir::ids::Bloc
         }
     }
     done.reverse();
-    done.extend((0..blocks.len()).filter(|&i| !seen[i]));
     done
 }
 
@@ -2601,7 +2600,12 @@ impl<'c, 'm> Builder<'c, 'm> {
 
     fn region_with(&mut self, id: RegionId, is_func_body: bool) -> Result<Region<'c>, String> {
         let region = Region::new();
-        let blocks = self.ours.region(id).blocks.to_vec();
+        // a block nothing reaches is left out: MLIR's conversion to the llvm dialect passes over it, and its ops would stay
+        // unconverted unless some other pass happened to remove it first
+        let listed = &self.ours.region(id).blocks;
+        let mut reached = flow_order(self.ours, listed);
+        reached.sort_unstable();
+        let blocks: Vec<_> = reached.into_iter().map(|at| listed[at]).collect();
         let mut refs: Vec<BlockRef<'c, '_>> = Vec::new();
         // (the body of the function being speculated about: the first region built)
         let constants = self.spec_args.take().unwrap_or_default();
