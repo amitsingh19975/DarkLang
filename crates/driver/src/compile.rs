@@ -1480,12 +1480,8 @@ pub(crate) fn compile_artifact_in_process(
         };
 
         emit_phase(event_tx, 5, file_name);
-        let cached_object = (!crate::cache::is_disabled()).then(|| {
-            let obj_fp = crate::cache::object_fingerprint(&lowered.built.text(), cfg);
-            root.join("build").join(".cache").join("obj").join(format!("{obj_fp}.o"))
-        });
         let cgu_cache_dir = (!crate::cache::is_disabled()).then(|| root.join("build").join(".cache").join("cgu"));
-        let aot_opts = AotOptions {
+        let mut aot_opts = AotOptions {
             opt_level: cfg.opt_level(),
             target: target_spec,
             emit_llvm: cfg.emit_llvm_ir.as_ref().map(|p| root.join(p)),
@@ -1498,11 +1494,15 @@ pub(crate) fn compile_artifact_in_process(
             link_libs,
             link_args,
             llvm_args: cfg.llvm_args.clone(),
-            cached_object,
             cgu_std_symbols: lowered.std_symbols,
             cgu_cache_dir,
             ..AotOptions::default()
         };
+        // fingerprinting the whole program prints all of it: only for a build that may read or write that object
+        if !crate::cache::is_disabled() && !aot_opts.may_compile_in_units() {
+            let obj_fp = crate::cache::object_fingerprint(&lowered.built.text(), cfg);
+            aot_opts.cached_object = Some(root.join("build").join(".cache").join("obj").join(format!("{obj_fp}.o")));
+        }
         if let Err(e) = compile_aot(&MlirProgram::Built(lowered.built), &aot_opts) {
             eprintln!("error: AOT compilation failed:\n{e}");
             return Ok(false);

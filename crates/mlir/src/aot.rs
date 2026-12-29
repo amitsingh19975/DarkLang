@@ -93,6 +93,21 @@ pub struct AotOptions {
     pub cgu_cache_dir: Option<PathBuf>,
 }
 
+impl AotOptions {
+    /// Whether the program's functions may be compiled in units, each with an object of its own. They then are unless
+    /// it has too few to be worth it, and `cached_object`, the object of the whole program, is neither read nor written.
+    pub fn may_compile_in_units(&self) -> bool {
+        self.opt_level == 0
+            && self.emit_llvm.is_none()
+            && self.emit_asm.is_none()
+            && self.emit_obj.is_none()
+            && self.output.is_some()
+            && self.emit_dylib.is_none()
+            && self.cgu_cache_dir.is_some()
+            && !self.cgu_std_symbols.is_empty()
+    }
+}
+
 impl Default for AotOptions {
     fn default() -> Self {
         Self {
@@ -346,49 +361,48 @@ fn unit_of(name: &str, units: usize) -> usize {
     (h.0 % units as u64) as usize
 }
 
-/// Compiles each of `units` (the functions of one, and where its object goes) on as many threads as there are cores.
-fn compile_units(
-    compiled: &crate::frontend::Compiled,
-    units: &[(dark_lang_adt::map::FastSet<String>, PathBuf)],
-    opts: &AotOptions,
-) -> Result<(), String> {
-    let mut opts = opts.clone();
-    opts.bitcode_files.clear();
+/// One object file to make: the functions that go in it, and whether the linked bitcode does.
+struct Unit {
+    functions: dark_lang_adt::map::FastSet<String>,
+    path: PathBuf,
+    bitcode: bool,
+}
+
+/// `work` done on each of `items` on as many threads as there are cores, and the results in the order of the items.
+fn on_threads<T: Sync, R: Send + Sync>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Result<Vec<R>, String> {
     let next = std::sync::atomic::AtomicUsize::new(0);
-    let failed = std::sync::Mutex::new(None);
-    let work = || {
-        while let Some((functions, path)) = units.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
-            if let Err(e) = compile_unit(compiled, functions, path, &opts) {
-                *failed.lock().unwrap_or_else(|p| p.into_inner()) = Some(e);
-                return;
-            }
-        }
+    let done: Vec<std::sync::OnceLock<R>> = items.iter().map(|_| std::sync::OnceLock::new()).collect();
+    let take = || loop {
+        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let Some(item) = items.get(i) else { break };
+        let _ = done[i].set(work(item));
     };
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(units.len());
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(items.len());
     std::thread::scope(|scope| {
         for _ in 0..threads {
             std::thread::Builder::new()
                 .name("dark-codegen".to_owned())
                 .stack_size(64 << 20)
-                .spawn_scoped(scope, work)
+                .spawn_scoped(scope, take)
                 .map_err(|e| format!("can't start a code generation thread: {e}"))?;
         }
         Ok::<(), String>(())
     })?;
-    failed.into_inner().unwrap_or_else(|p| p.into_inner()).map_or(Ok(()), Err)
+    Ok(done.into_iter().filter_map(std::sync::OnceLock::into_inner).collect())
 }
 
-fn compile_unit(
-    compiled: &crate::frontend::Compiled,
-    functions: &dark_lang_adt::map::FastSet<String>,
-    path: &Path,
-    opts: &AotOptions,
-) -> Result<(), String> {
+fn compile_units(compiled: &crate::frontend::Compiled, units: &[Unit], opts: &AotOptions) -> Result<(), String> {
+    let mut without = opts.clone();
+    without.bitcode_files.clear();
+    on_threads(units, |unit| compile_unit(compiled, unit, if unit.bitcode { opts } else { &without }))?.into_iter().collect()
+}
+
+fn compile_unit(compiled: &crate::frontend::Compiled, unit: &Unit, opts: &AotOptions) -> Result<(), String> {
     let context = crate::jit::context();
-    let mut module = crate::build::build_functions(&context, compiled, None, functions, false)?;
+    let mut module = crate::build::build_functions(&context, compiled, None, &unit.functions, false)?;
     crate::jit::lower_with(&context, &mut module, false)?;
     let artifacts = emit_native_from_llvm_dialect_ex(&module, &[], opts, false, false)?;
-    write_object(path, &artifacts.object_bytes)
+    write_object(&unit.path, &artifacts.object_bytes)
 }
 
 /// Written beside and renamed: a build that is stopped leaves no half object under a name that is trusted.
@@ -497,17 +511,8 @@ pub fn compile_aot(program: &Program, opts: &AotOptions) -> Result<AotArtifacts,
 
         // Debug incremental path: the program's functions are split into units that are compiled in parallel and cached
         // by what is in them, `STD_CGUS` for `std` and `APP_CGUS` for the rest, so that an edit compiles again only the units
-        // it changed. The primary object has the data and the linked bitcode, and no function.
-        let use_cgus = effective_opts.opt_level == 0
-            && effective_opts.emit_llvm.is_none()
-            && effective_opts.emit_asm.is_none()
-            && effective_opts.emit_obj.is_none()
-            && effective_opts.output.is_some()
-            && effective_opts.emit_dylib.is_none()
-            && effective_opts.cgu_cache_dir.is_some()
-            && !effective_opts.cgu_std_symbols.is_empty();
-
-        if use_cgus {
+        // it changed. The primary object has the data, and no function; the linked bitcode has an object to itself.
+        if effective_opts.may_compile_in_units() {
             let std_allow: dark_lang_adt::map::FastSet<&str> =
                 effective_opts.cgu_std_symbols.iter().map(String::as_str).collect();
             let mut std_count = 0usize;
@@ -534,18 +539,31 @@ pub fn compile_aot(program: &Program, opts: &AotOptions) -> Result<AotArtifacts,
                 let cache_dir = effective_opts.cgu_cache_dir.as_ref().unwrap();
                 let _ = std::fs::create_dir_all(cache_dir);
                 let t_hash = std::time::Instant::now();
+                let mut filled = Vec::new();
+                for (i, unit) in units.iter_mut().enumerate() {
+                    if !unit.is_empty() {
+                        unit.sort_by(|a, b| a.0.cmp(&b.0));
+                        filled.push((if i < STD_CGUS { "std" } else { "app" }, &*unit));
+                    }
+                }
+                let hashes = on_threads(&filled, |(_, unit)| hash_cgu_ops(&compiled, unit, &effective_opts))?;
                 let mut objects = Vec::new();
                 let mut stale = Vec::new();
-                for (i, unit) in units.iter_mut().enumerate() {
-                    if unit.is_empty() {
-                        continue;
+                // the C and C++ bitcode in an object of its own: it is by far the slowest to generate, and seldom changes.
+                // First in the list, so that a thread takes it at once.
+                if !effective_opts.bitcode_files.is_empty() {
+                    let hash = hash_bitcode(&compiled, &effective_opts)?;
+                    let path = cache_dir.join(format!("cgu_bc_{hash:016x}.o"));
+                    if !path.is_file() {
+                        stale.push(Unit { functions: Default::default(), path: path.clone(), bitcode: true });
                     }
-                    unit.sort_by(|a, b| a.0.cmp(&b.0));
-                    let hash = hash_cgu_ops(&compiled, unit, &effective_opts);
-                    let kind = if i < STD_CGUS { "std" } else { "app" };
+                    objects.push(path);
+                }
+                for ((kind, unit), hash) in filled.iter().zip(hashes) {
                     let path = cache_dir.join(format!("cgu_{kind}_{hash:016x}.o"));
                     if !path.is_file() {
-                        stale.push((unit.iter().map(|(n, _)| n.clone()).collect(), path.clone()));
+                        let functions = unit.iter().map(|(n, _)| n.clone()).collect();
+                        stale.push(Unit { functions, path: path.clone(), bitcode: false });
                     }
                     objects.push(path);
                 }
@@ -562,16 +580,6 @@ pub fn compile_aot(program: &Program, opts: &AotOptions) -> Result<AotArtifacts,
                     let mut data_mlir = crate::build::build_functions(&mlir_ctx, &compiled, None, &Default::default(), false)?;
                     let globals = crate::build::static_data(&mlir_ctx, &compiled)?;
                     crate::jit::lower_with(&mlir_ctx, &mut data_mlir, false)?;
-                    // the C and C++ bitcode in an object of its own: it is by far the slowest to generate, and seldom changes
-                    if !effective_opts.bitcode_files.is_empty() {
-                        let hash = hash_bitcode(&compiled, &effective_opts)?;
-                        let path = cache_dir.join(format!("cgu_bc_{hash:016x}.o"));
-                        if !path.is_file() {
-                            let artifacts = emit_native_from_llvm_dialect_ex(&data_mlir, &[], &effective_opts, false, false)?;
-                            write_object(&path, &artifacts.object_bytes)?;
-                        }
-                        objects.push(path);
-                    }
                     let mut data_opts = effective_opts.clone();
                     data_opts.bitcode_files.clear();
                     let data_art = emit_native_from_llvm_dialect_ex(&data_mlir, &globals, &data_opts, true, false)?;
@@ -581,8 +589,8 @@ pub fn compile_aot(program: &Program, opts: &AotOptions) -> Result<AotArtifacts,
                 if timing {
                     eprintln!(
                         "[timing] aot(cgu): dil_passes={dil_ms:.1}ms hash={hash_ms:.1}ms units({} of {} compiled)={units_ms:.1}ms data={:.1}ms",
-                        stale.len(),
-                        units.iter().filter(|u| !u.is_empty()).count(),
+                        stale.iter().filter(|u| !u.bitcode).count(),
+                        filled.len(),
                         t_data.elapsed().as_secs_f64() * 1000.0
                     );
                 }

@@ -575,26 +575,40 @@ pub(super) fn pure_functions(module: &Module, ctx: &Context, root: OpId) -> AHas
         }
     }
 
-    // Bottom-up fixed point: a candidate becomes pure only when every op inside it (including
-    // every `func.call`) is allowed under the current `pure` set. Recursive cycles never enter.
-    loop {
-        let mut changed = false;
-        let mut i = 0;
-        while i < candidates.len() {
-            let (f, sym) = candidates[i];
-            let all_ok = ops_under(module, f)
-                .into_iter()
-                .all(|op| op == f || allowed(module, ctx, &pure, &mut_globals, op));
-            if all_ok {
-                pure.insert(sym);
-                candidates.swap_remove(i);
-                changed = true;
-            } else {
-                i += 1;
+    // Bottom up: a candidate is pure once every function it waits for is. Each body is looked at once. One that calls
+    // itself, directly or round a cycle, waits for good.
+    let mut waits = vec![0usize; candidates.len()];
+    let mut waiting: AHashMap<IdentifierId, Vec<usize>> = AHashMap::new();
+    let mut ready = Vec::new();
+    'candidates: for (i, &(f, _)) in candidates.iter().enumerate() {
+        let mut callees = AHashSet::new();
+        for op in ops_under(module, f) {
+            match judge(module, ctx, &mut_globals, op) {
+                Verdict::Allowed => {}
+                Verdict::Refused if op != f => continue 'candidates,
+                Verdict::IfPure(callee) if op != f && !pure.contains(&callee) => {
+                    callees.insert(callee);
+                }
+                Verdict::Refused | Verdict::IfPure(_) => {}
             }
         }
-        if !changed {
-            break;
+        waits[i] = callees.len();
+        for &callee in &callees {
+            waiting.entry(callee).or_default().push(i);
+        }
+        if callees.is_empty() {
+            ready.push(i);
+        }
+    }
+    while let Some(i) = ready.pop() {
+        let sym = candidates[i].1;
+        if pure.insert(sym) {
+            for &caller in waiting.get(&sym).into_iter().flatten() {
+                waits[caller] -= 1;
+                if waits[caller] == 0 {
+                    ready.push(caller);
+                }
+            }
         }
     }
     pure
@@ -736,11 +750,46 @@ fn is_volatile(module: &Module, ctx: &Context, op: OpId) -> bool {
     )
 }
 
+/// What a pure function may do with an op.
+enum Verdict {
+    Allowed,
+    Refused,
+    /// A call, allowed if the function it names is pure.
+    IfPure(IdentifierId),
+}
+
+fn judge(module: &Module, ctx: &Context, mut_globals: &AHashSet<IdentifierId>, op: OpId) -> Verdict {
+    if allowed_alone(module, ctx, mut_globals, op) {
+        return Verdict::Allowed;
+    }
+    let data = module.op(op);
+    match callee_name(module, ctx, op) {
+        Some(callee) if !data.flags.contains(OpFlags::MAY_TRAP) && module.get_string(data.name) == "func.call" => {
+            Verdict::IfPure(callee)
+        }
+        _ => Verdict::Refused,
+    }
+}
+
 /// Whether a pure function may contain `op`.
 fn allowed(
     module: &Module,
     ctx: &Context,
     pure: &AHashSet<IdentifierId>,
+    mut_globals: &AHashSet<IdentifierId>,
+    op: OpId,
+) -> bool {
+    match judge(module, ctx, mut_globals, op) {
+        Verdict::Allowed => true,
+        Verdict::Refused => false,
+        Verdict::IfPure(callee) => pure.contains(&callee),
+    }
+}
+
+/// Whether `op` is one a pure function may contain whatever is known of other functions.
+fn allowed_alone(
+    module: &Module,
+    ctx: &Context,
     mut_globals: &AHashSet<IdentifierId>,
     op: OpId,
 ) -> bool {
@@ -809,7 +858,6 @@ fn allowed(
             .operands
             .get(1)
             .is_some_and(|u| is_local_buffer(module, u.value)),
-        "func.call" => callee_name(module, ctx, op).is_some_and(|c| pure.contains(&c)),
         _ => false,
     }
 }
@@ -1161,6 +1209,31 @@ mod tests {
         );
         let (_, report, ok) = go(&src, "verify-purity");
         assert!(ok, "{report}");
+    }
+
+    #[test]
+    fn purity_is_inferred_up_a_chain_of_calls_and_not_round_a_cycle() {
+        let calls = |name: &str, callees: &[&str]| {
+            let body: String = callees.iter().enumerate().map(|(i, c)| format!(" %r{i} = func.call @{c}(%x) : (i32) -> i32\n")).collect();
+            format!("func.func @{name}(%x: i32) -> i32 {{\n{body} func.return %x : i32\n}}\n")
+        };
+        // each caller before what it calls; `two` waits for both its callees and calls one of them twice
+        let src = [
+            calls("top", &["two"]),
+            calls("two", &["left", "right", "left"]),
+            calls("left", &[]),
+            calls("right", &["left"]),
+            calls("own", &["own"]),
+            calls("ring", &["back"]),
+            calls("back", &["ring", "left"]),
+            calls("over", &["left", "ring"]),
+        ]
+        .concat();
+        let c = run(&src);
+        assert!(!c.has_error, "{}", c.diagnostics);
+        let mut names = super::pure_function_names(&c.module, &c.ctx);
+        names.sort();
+        assert_eq!(names, ["left", "right", "top", "two"]);
     }
 
     #[test]
