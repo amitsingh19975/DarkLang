@@ -15,6 +15,7 @@ llvm-sys.workspace = true
 rug.workspace = true
 libc.workspace = true
 wide.workspace = true
+rayon.workspace = true
 
 [build-dependencies]
 cc = "1"

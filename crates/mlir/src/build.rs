@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex};
 
 use dark_lang_adt::map::{FastMap, FastSet};
 use dark_lang_common::index::Index as _;
+use rayon::prelude::*;
 use dark_lang_dil::parser::{
     dialects::{
         affine::{
@@ -494,10 +495,19 @@ fn build_impl_inlining<'c>(
 /// The static data a program defines (`llvm.mlir.global`, `memref.global`): name, bytes, alignment, whether it is constant. A `.dilm` file of MLIR items
 /// stores each global as an item with these.
 pub fn static_data(context: &Context, compiled: &Compiled) -> Result<Vec<dark_lang_dil::parser::ir::mlir::MlirData>, String> {
-    let mut out = Vec::new();
+    declarations(context, compiled).map(|(_, data)| data)
+}
+
+/// The module that defines no function (`build_functions` of an empty set: every function declared) and the static data of the
+/// program ([`static_data`]), from one build.
+pub fn declarations<'c>(
+    context: &'c Context,
+    compiled: &Compiled,
+) -> Result<(Module<'c>, Vec<dark_lang_dil::parser::ir::mlir::MlirData>), String> {
+    let mut data = Vec::new();
     let none = FastSet::default();
-    build_impl_data(context, compiled, None, Some(&none), false, None, &[], Some(&mut out))?;
-    Ok(out)
+    let module = build_impl_data(context, compiled, None, Some(&none), false, None, &[], Some(&mut data))?;
+    Ok((module, data))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -554,11 +564,13 @@ fn build_impl_data<'c>(
         .iter()
         .map(|n| (n.name.clone(), n.copy_name()))
         .collect();
-    for op in compiled
-        .module
-        .block_ops(compiled.module.module_block())
-        .collect::<Vec<_>>()
-    {
+    let tops: Vec<OpId> = compiled.module.block_ops(compiled.module.module_block()).collect();
+    // which have an MLIR form all through: a walk of every body, which changes nothing, so side by side
+    let converted: Vec<bool> = tops
+        .par_iter()
+        .map(|&op| leftovers(&compiled.ctx, &compiled.module, op, &named).is_empty())
+        .collect();
+    for (&op, &converted) in tops.iter().zip(&converted) {
         main.reset();
         let own_name = if compiled.module.op(op).sym_name.is_valid() {
             compiled.module.get_ident(compiled.module.op(op).sym_name)
@@ -578,7 +590,7 @@ fn build_impl_data<'c>(
             }
             main.reset();
         } else if !own_name.is_empty() && copy.is_some() && is_function(op) {
-            if leftovers(&compiled.ctx, &compiled.module, op, &named).is_empty() {
+            if converted {
                 // (a copy that is a function of its own keeps its calls of itself: they go to the copy, not to the function it replaces)
                 let private = !copy.is_some_and(|c| c.public);
                 let alias = if private { main.aliases.remove(own_name) } else { None };
@@ -627,7 +639,7 @@ fn build_impl_data<'c>(
         if is_function(op) && !wanted(op) {
             // defined by a module added earlier: only declared here
             main.declare_only = true;
-            let placed = if leftovers(&compiled.ctx, &compiled.module, op, &named).is_empty() {
+            let placed = if converted {
                 main.place(op, &body).map(|_| ())
             } else {
                 // a function with no MLIR form (`wasmssa.func`, `spirv.func`) is declared as what it is lowered to
@@ -651,7 +663,7 @@ fn build_impl_data<'c>(
             }
             continue;
         }
-        if leftovers(&compiled.ctx, &compiled.module, op, &named).is_empty() {
+        if converted {
             // an op that defines no symbol (a top-level operation of some dialect) has no name to match
             let name = if compiled.module.op(op).defines_symbol() {
                 compiled.module.get_ident(compiled.module.op(op).sym_name)

@@ -698,6 +698,7 @@ dependencies = [
  "llvm-sys",
  "melior",
  "mlir-sys",
+ "rayon",
  "rug",
  "wide",
 ]

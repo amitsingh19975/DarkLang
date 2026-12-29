@@ -614,8 +614,7 @@ pub fn compile_aot(program: &Program, opts: &AotOptions) -> Result<AotArtifacts,
                     });
                     let t_data = std::time::Instant::now();
                     let mlir_ctx = crate::jit::context();
-                    let mut data_mlir = crate::build::build_functions(&mlir_ctx, &compiled, None, &Default::default(), false)?;
-                    let globals = crate::build::static_data(&mlir_ctx, &compiled)?;
+                    let (mut data_mlir, globals) = crate::build::declarations(&mlir_ctx, &compiled)?;
                     crate::jit::lower_with(&mlir_ctx, &mut data_mlir, false)?;
                     let mut data_opts = effective_opts.clone();
                     data_opts.bitcode_files.clear();
